@@ -1,0 +1,188 @@
+"""Read-only report of observed evidence and native /goal judge decisions.
+
+Usage:
+    python3 report.py [path-to-data.db] [--receipts] [--history]
+
+Only displays source/outcome and bounded fingerprints. Tool execution success
+does not imply that the requested objective was independently verified.
+"""
+from pathlib import Path
+import sqlite3
+import sys
+
+
+def _has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def main() -> int:
+    args = [x for x in sys.argv[1:] if x not in ("--receipts", "--history")]
+    path = (Path(args[0]).expanduser() if args else
+            Path.home() / ".hermes" / "plugin-data" / "goal-supervisor" / "data.db")
+    if not path.is_file():
+        print("No judge observations yet (database not created).")
+        return 0
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        cycles = db.execute("SELECT COUNT(*) FROM cycles").fetchone()[0]
+        attempts = db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
+        evidence_available = _has_table(db, "evidence")
+        receipt_available = _has_table(db, "receipts")
+        contract_available = _has_table(db, "contract_checks")
+        history_available = _has_table(db, "criterion_history")
+        audit_available = _has_table(db, "verdict_audits")
+        print(f"Goal-supervisor: {cycles} judge cycles; {attempts} failed provider attempts.")
+        print("Tool execution and matching references are observations, not proof of goal completion.")
+        rows = db.execute(
+            "SELECT c.id,c.session_id,c.at_utc,c.verdict,c.tool_calls,c.tool_failures,"
+            "c.repeated_idle_cycles,c.possible_stall,"
+            + ("e.reported,e.tool_ok,e.tool_error,e.tool_unknown,"
+               "e.receipts_capped,e.native_gate_total,e.native_gate_passed " if evidence_available
+               else "NULL,NULL,NULL,NULL,NULL,NULL,NULL ")
+            + "FROM cycles c "
+            + ("LEFT JOIN evidence e ON e.cycle_id=c.id " if evidence_available else "")
+            + "WHERE c.id IN (SELECT MAX(id) FROM cycles GROUP BY session_id) "
+            "ORDER BY c.id DESC LIMIT 12"
+        ).fetchall()
+        for row in rows:
+            (cycle_id, session, when, verdict, tools, failed, idle, stall,
+             reported, ok, errors, unknown, capped, gate_total, gate_passed) = row
+            print(f"- session={session[:30]} at={when} verdict={verdict} "
+                  f"tools={tools} failed_tools={failed} possible_stall={bool(stall)}")
+            if reported is None:
+                print("  Evidence ledger: legacy cycle (not collected yet).")
+            else:
+                print(f"  Agent report: {'present' if reported else 'missing'}; "
+                      f"observed receipts: ok={ok} error={errors} unknown={unknown}"
+                      + (" (bounded sample)" if capped else ""))
+                if gate_total:
+                    print(f"  Optional native gates: {gate_passed}/{gate_total} passed "
+                          "(exit-code proof only, NOT goal completion)")
+            checks = (db.execute(
+                "SELECT field,position,criterion_hash,references_count,report_hits,"
+                "tool_arg_hits,tool_output_hits,correlated_hits,assessment "
+                "FROM contract_checks WHERE cycle_id=? ORDER BY "
+                "CASE field WHEN 'verification' THEN 0 WHEN 'outcome' THEN 1 "
+                "WHEN 'constraints' THEN 2 WHEN 'boundaries' THEN 3 ELSE 4 END,position",
+                (cycle_id,),
+            ).fetchall() if contract_available else [])
+            history_rows = []
+            history = {}
+            if checks:
+                history_rows = (db.execute(
+                    "SELECT field,position,criterion_hash,scope_hash,reference_count,"
+                    "seen_refs,reported_refs,output_ok_refs,correlated_refs,"
+                    "last_seen_cycle,last_success_cycle,possible_regression_refs,"
+                    "freshness,sampled FROM criterion_history WHERE cycle_id=?",
+                    (cycle_id,),
+                ).fetchall() if history_available else [])
+                history = {(x[0],x[1],x[2]): x for x in history_rows}
+                print(f"  Native goal draft: {len(checks)} contract field(s)/extra criteria "
+                      f"(reference correlation, NOT semantic verification)")
+                for field, position, fingerprint, references, claimed, inputs, outputs, linked, assessment in checks:
+                    label = field if field != "subgoal" else f"subgoal-{position}"
+                    print(f"    {label}: {assessment}; contract_refs={references} "
+                          f"reported={claimed} tool_input={inputs} "
+                          f"tool_output={outputs} corroborated_refs={linked} "
+                          f"criterion={fingerprint[:10]}")
+                    aggregate = history.get((field,position,fingerprint))
+                    if aggregate:
+                        (_,_,_,_,count,seen,reported_refs,output_refs,correlated_refs,
+                         last_seen,last_success,regressions,freshness,sampled) = aggregate
+                        print(f"      history: observed_refs={seen}/{count} "
+                              f"reported_refs={reported_refs} tool_ok_refs={output_refs} "
+                              f"cross_cycle_matches={correlated_refs} "
+                              f"freshness={freshness} last_tool_ok_cycle="
+                              f"{last_success or 'none'}"
+                              + (" POSSIBLE_REGRESSION_REVIEW="
+                                 + str(regressions) if regressions else "")
+                              + (" PARTIAL_SAMPLE" if sampled else ""))
+                    elif history_available:
+                        print("      history: not collected for this cycle; "
+                              "no retroactive inference")
+                if verdict == "done":
+                    verification = next((item for item in checks
+                                         if item[0] == "verification"), None)
+                    if verification is None:
+                        print("  REVIEW: done without a verification field in the observed contract.")
+                    elif verification[3] == 0:
+                        print("  REVIEW: free-form verification criterion cannot be "
+                              "independently assessed by reference matching.")
+                    elif verification[7] == 0:
+                        past = history.get(("verification", verification[1], verification[2]))
+                        if past and past[8] > 0:
+                            print("  NOTE: verification references correlated across "
+                                  "historical cycles, but no same-cycle correlation; "
+                                  "not semantic proof of completion.")
+                            if past[12] == "older" or past[11] > 0:
+                                print("  REVIEW: historical verification references "
+                                      "are older or have later tool errors; "
+                                      "recheck before trusting DONE.")
+                        else:
+                            print("  REVIEW: verification references lack "
+                                  "corroborated tool outputs across observed "
+                                  "cycles; coverage may be incomplete.")
+                    else:
+                        print("  NOTE: matching references observed, but correctness "
+                              "and contract completion are not semantically proven.")
+                    if any(item[0] in ("constraints", "boundaries", "stop_when")
+                           for item in checks):
+                        print("  NOTE: restrictions and stop conditions require "
+                              "separate semantic review.")
+            elif not contract_available:
+                print("  Contract audit: not yet collected.")
+            else:
+                print("  Contract audit: no native criteria matched this cycle "
+                      "(older cycle, plain goal, or missing match).")
+            if audit_available:
+                audit_row = db.execute(
+                    "SELECT assessment,flags_json,matched_refs,last_tool_ok_cycle,"
+                    "possible_regressions,reason_present,wait_target "
+                    "FROM verdict_audits WHERE cycle_id=?",
+                    (cycle_id,),
+                ).fetchone()
+                if audit_row:
+                    level, codes, matched, last_ok, regressions, reason, wait = audit_row
+                    import json
+                    flags = json.loads(codes)
+                    print(f"  Judge audit: {level}; signals={','.join(flags) or 'none'}")
+                    if verdict == "done":
+                        print(f"    historical_matched_refs={matched} "
+                              f"last_observed_tool_ok_cycle={last_ok or 'none'} "
+                              f"later_error_refs={regressions}")
+                    if verdict in ("blocked", "wait"):
+                        print(f"    reason_present={bool(reason)} wait_target={wait}")
+                else:
+                    print("  Judge audit: legacy cycle (not recorded by v0.6)")
+            if "--history" in sys.argv[1:] and history_rows:
+                latest_verification = next(
+                    (x for x in history_rows if x[0] == "verification"), None
+                )
+                if latest_verification:
+                    latest_scope = latest_verification[3]
+                    history_trace = db.execute(
+                        "SELECT h.cycle_id,h.freshness,h.correlated_refs,"
+                        "h.last_success_cycle,h.possible_regression_refs "
+                        "FROM criterion_history h JOIN cycles c ON c.id=h.cycle_id "
+                        "WHERE c.session_id=? AND h.scope_hash=? "
+                        "AND h.field='verification' AND h.position=0 "
+                        "AND h.criterion_hash=? ORDER BY h.cycle_id DESC LIMIT 8",
+                        (session, latest_scope, latest_verification[2]),
+                    ).fetchall()
+                    print("  Verification history (latest 8 retained cycles):")
+                    for cid, recency, corr, last_ok, review in reversed(history_trace):
+                        print(f"    cycle={cid} freshness={recency} "
+                              f"cross_cycle_matches={corr} "
+                              f"last_tool_ok={last_ok or 'none'} "
+                              f"review_after_error={bool(review)}")
+            if "--receipts" in sys.argv[1:] and receipt_available:
+                for source, label, outcome, fingerprint in db.execute(
+                    "SELECT source,label,outcome,fingerprint FROM receipts "
+                    "WHERE cycle_id=? LIMIT 64", (cycle_id,)
+                ):
+                    print(f"    {source}: {label[:80]} -> {outcome}"
+                          + (f" hash={fingerprint[:12]}" if fingerprint else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

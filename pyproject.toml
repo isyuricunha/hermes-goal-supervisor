@@ -1,0 +1,26 @@
+[project]
+name = "hermes-goal-supervisor"
+version = "0.8.0"
+description = "Privacy-conscious native Hermes goal evidence and verdict supervision."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/isyuricunha/hermes-goal-supervisor"
+Issues = "https://github.com/isyuricunha/hermes-goal-supervisor/issues"
+
+[tool.semantic_release]
+version_toml = ["pyproject.toml:project.version"]
+version_variables = ["plugin.yaml:version"]
+tag_format = "v{version}"
+commit_message = "chore(release): {version} [skip ci]"
+
+[tool.semantic_release.branches.main]
+match = "main"
+prerelease = false
+
+[tool.semantic_release.changelog]
+mode = "update"
+insertion_flag = "<!-- version list -->"

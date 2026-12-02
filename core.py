@@ -1,0 +1,725 @@
+"""Read-only, privacy-minimizing telemetry for Hermes /goal.
+
+Never reads project files, intercepts responses, makes LLM calls, or alters goal state.
+Tool activity is NOT evidence of completed work. An anomaly is only a signal for review.
+Persist only counters, model names, opaque digests and judge verdicts.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from contextlib import closing
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+try:
+    from .contract_evidence import contract_fields, evaluate, tool_reference_hashes
+    from .contract_quality import contract_quality_flags
+    from .history import initialize as init_history, record as record_history, prune as prune_history
+    from .verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
+except ImportError:  # Standalone offline tests import core.py directly.
+    from contract_evidence import contract_fields, evaluate, tool_reference_hashes
+    from contract_quality import contract_quality_flags
+    from history import initialize as init_history, record as record_history, prune as prune_history
+    from verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
+
+_VALID_VERDICTS = {"done", "continue", "blocked", "wait"}
+_MAX_SESSIONS = 512
+_MAX_TOOL_NAMES = 64
+_MAX_CYCLES = 5000
+_MAX_ATTEMPTS = 3000
+_MAX_PENDING = 512
+_PRUNE_EVERY = 100
+
+
+def _digest(text: str) -> str:
+    return sha256(text.encode("utf-8", "replace")).hexdigest() if text else ""
+
+
+def _timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _as_dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _message_text(message: Any) -> str:
+    if not isinstance(message, dict):
+        return ""
+    value = message.get("content")
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(str(part.get("text", "")) for part in value if isinstance(part, dict))
+    return ""
+
+
+_GOAL_BOUNDARIES = (
+    "\n\nCompletion contract (the authoritative definition of done):\n",
+    "\n\nAdditional criteria the user added mid-loop "
+    "(all must also be satisfied for the goal to be DONE):\n",
+    "\n\nAgent's most recent response:\n",
+)
+_RESPONSE_BOUNDARIES = (
+    "\n\nBackground processes the agent currently has running",
+    "\n\nActive delegations:",
+    "\n\nCurrent time:",
+)
+
+
+def _native_prompt_sections(messages: Any) -> tuple[str, str]:
+    """Extract the whole native /goal goal and report; never split on blank lines.
+
+    Reject unfamiliar formats instead of accidentally comparing only the first
+    paragraph or attributing arbitrary user messages to a goal.
+    """
+    if not isinstance(messages, list):
+        return "", ""
+    user_text = next((_message_text(m) for m in reversed(messages)
+                     if _as_dict(m).get("role") == "user"), "")
+    prefix = "Goal:\n"
+    if not user_text.startswith(prefix):
+        return "", ""
+    starts = [user_text.find(boundary, len(prefix)) for boundary in _GOAL_BOUNDARIES]
+    starts = [index for index in starts if index >= 0]
+    if not starts:
+        return "", ""
+    goal = user_text[len(prefix):min(starts)]
+    marker = "Agent's most recent response:\n"
+    report_start = user_text.find(marker, min(starts))
+    if report_start < 0:
+        return "", ""
+    report = user_text[report_start + len(marker):]
+    end_positions = [report.find(boundary) for boundary in _RESPONSE_BOUNDARIES]
+    end_positions = [index for index in end_positions if index >= 0]
+    if not end_positions:
+        return "", ""  # Native judge always appends a Current time section.
+    report = report[:min(end_positions)]
+    return goal, report
+
+
+def _request_fingerprints(messages: Any) -> tuple[str, str]:
+    """Hash the full rendered goal and agent report; store neither in the DB."""
+    goal, report = _native_prompt_sections(messages)
+    return _digest(goal), _digest(report)
+
+
+def _parse_verdict(raw: str) -> str:
+    """Parse a structured verdict conservatively; invalid replies remain unknown."""
+    if not isinstance(raw, str) or not raw.strip():
+        return "unknown"
+    stripped = raw.strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", stripped, flags=re.I)
+    try:
+        data = json.loads(stripped)
+    except (TypeError, ValueError):
+        # Native judge has a best-effort JSON extractor. Mirror its simple case.
+        match = re.search(r"\{[^{}]*\}", stripped, re.S)
+        if not match:
+            return "unknown"
+        try:
+            data = json.loads(match.group())
+        except (TypeError, ValueError):
+            return "unknown"
+    if not isinstance(data, dict):
+        return "unknown"
+    verdict = data.get("verdict")
+    if isinstance(verdict, str):
+        return verdict.strip().lower() if verdict.strip().lower() in _VALID_VERDICTS else "unknown"
+    if isinstance(data.get("done"), bool):
+        return "done" if data["done"] else "continue"
+    return "unknown"
+
+
+def _response_content(response: Any) -> str:
+    data = _as_dict(response)
+    # post_auxiliary_call passes a sanitized provider result object.
+    message = _as_dict(data.get("assistant_message"))
+    return _message_text(message)
+
+
+class GoalSupervisor:
+    """One observer per plugin load; counters are isolated by Hermes home + session."""
+
+    def __init__(self, db_factory: Callable, profile_factory: Callable):
+        self._db_factory = db_factory
+        self._profile_factory = profile_factory
+        self._lock = threading.RLock()
+        self._sessions: dict[tuple[str, str], dict] = {}
+        self._pending: dict[str, tuple] = {}
+        self._initialized: set[str] = set()
+        self._nudged_cycles: dict[tuple[str, str], tuple[int, float]] = {}
+        self._contract_warned: dict[tuple[str, str], str] = {}
+
+    def _key(self, kwargs: dict) -> tuple[str, str] | None:
+        session = kwargs.get("session_id")
+        if not isinstance(session, str) or not session.strip():
+            return None  # Never mix unidentified or concurrent sessions.
+        return str(self._profile_factory()), session.strip()
+
+    def _state(self, key: tuple[str, str]) -> dict:
+        if key not in self._sessions:
+            if len(self._sessions) >= _MAX_SESSIONS:
+                # Bounded memory; evict oldest insertion, never a random active session.
+                self._sessions.pop(next(iter(self._sessions)))
+            self._sessions[key] = {
+                "tool_calls": 0, "tool_failures": 0, "names": set(),
+                "pending_goal": "", "pending_response": "",
+                "receipts": [], "references": [],
+                "pending_criteria": [], "pending_report": "", "pending_scope": "",
+            }
+        return self._sessions[key]
+
+    def on_tool(self, **kwargs) -> None:
+        key = self._key(kwargs)
+        if key is None:
+            return
+        with self._lock:
+            state = self._state(key)
+            state["tool_calls"] += 1
+            name = kwargs.get("tool_name")
+            if isinstance(name, str) and len(state["names"]) < _MAX_TOOL_NAMES:
+                state["names"].add(name)
+            status = kwargs.get("status")
+            # Fail closed on unfamiliar status values: they are not errors.
+            # Unknown plugin/tool status formats must not inflate failures.
+            normalized = status.strip().lower() if isinstance(status, str) else ""
+            if normalized in {"ok", "success"}:
+                outcome = "ok"
+            elif normalized in {"error", "failed", "failure", "timeout", "timed_out"}:
+                outcome = "error"
+            else:
+                outcome = "unknown"
+            if outcome == "error":
+                state["tool_failures"] += 1
+            if len(state["receipts"]) < 64:
+                # Hash only bounded material and never persist raw output or arguments.
+                result = kwargs.get("result")
+                sample = result[:8192] if isinstance(result, str) else ""
+                fingerprint = _digest(f"{len(result)}:{sample}") if isinstance(result, str) else ""
+                safe_name = name[:80] if isinstance(name, str) and name.isidentifier() else "tool"
+                state["receipts"].append((safe_name, outcome, fingerprint))
+                arg_refs, output_refs = tool_reference_hashes(kwargs.get("args"), result)
+                state["references"].append({
+                    "arg_refs": arg_refs, "output_refs": output_refs, "outcome": outcome
+                })
+
+    def _resolve_goal_session(self, messages: Any) -> tuple[str, str] | None:
+        """Resolve a turn-less judge using a UNIQUE active goal in native state.db.
+
+        The gateway judges AFTER the agent turn, so auxiliary hooks may have no
+        parent session_id. Never guess if identical goals exist in two sessions.
+        This is a read-only, bounded lookup; no goal text is persisted.
+        """
+        if not isinstance(messages, list):
+            return None
+        user_text = next((_message_text(m) for m in reversed(messages)
+                          if _as_dict(m).get("role") == "user"), "")
+        if not user_text.startswith("Goal:\n"):
+            return None
+        home = Path(self._profile_factory())
+        path = home / "state.db"
+        matches = []
+        try:
+            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25) as db:
+                rows = db.execute(
+                    "SELECT key,value FROM state_meta WHERE key LIKE 'goal:%' LIMIT 2000"
+                ).fetchall()
+            for meta_key, raw in rows:
+                try:
+                    entry = json.loads(raw)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(entry, dict) or entry.get("status") != "active":
+                    continue
+                goal = entry.get("goal")
+                if not isinstance(goal, str) or not goal:
+                    continue
+                rendered = goal if len(goal) <= 2000 else goal[:2000] + "… [truncated]"
+                if user_text.startswith("Goal:\n" + rendered + "\n\n"):
+                    matches.append(meta_key[len("goal:"):])
+                    if len(matches) > 1:
+                        return None
+        except (sqlite3.Error, OSError, ValueError):
+            return None
+        return (str(home), matches[0]) if len(matches) == 1 else None
+
+    def _contract_bundle(
+        self, session: str, goal_hash: str,
+    ) -> tuple[list[tuple[str, int, str]], str]:
+        """Read only an active native contract matching THIS judge request.
+
+        The scope binds the full goal (not its 2k judge excerpt), full contract
+        and added subgoals. Changed goals/contracts can never inherit history.
+        """
+        if not goal_hash:
+            return [], ""
+        try:
+            path = Path(self._profile_factory()) / "state.db"
+            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25) as db:
+                row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                                 ("goal:" + session,)).fetchone()
+            if not row:
+                return [], ""
+            entry = json.loads(row[0])
+            if not isinstance(entry, dict) or entry.get("status") != "active":
+                return [], ""
+            goal = entry.get("goal")
+            if not isinstance(goal, str):
+                return [], ""
+            rendered = goal if len(goal) <= 2000 else goal[:2000] + "… [truncated]"
+            if _digest(rendered) != goal_hash:
+                return [], ""
+            criteria = contract_fields(entry)
+            if not criteria:
+                return [], ""
+            scope = _digest(json.dumps({
+                "goal": goal, "contract": entry.get("contract"),
+                "subgoals": entry.get("subgoals"),
+            }, sort_keys=True, ensure_ascii=False, default=str))
+            return criteria, scope
+        except (sqlite3.Error, OSError, TypeError, ValueError):
+            return [], ""
+
+    def _contract_snapshot(self, session: str, goal_hash: str) -> list[tuple[str, int, str]]:
+        """Backward-compatible read-only criteria inspector."""
+        return self._contract_bundle(session, goal_hash)[0]
+
+    @staticmethod
+    def _judge_report(messages: Any) -> str:
+        return _native_prompt_sections(messages)[1][:4096]
+
+    def before_auxiliary(self, **kwargs) -> None:
+        if kwargs.get("aux_task") != "goal_judge":
+            return
+        messages = kwargs.get("request_messages")
+        key = self._key(kwargs) or self._resolve_goal_session(messages)
+        if key is None:
+            return
+        goal_hash, response_hash = _request_fingerprints(messages)
+        request_id = kwargs.get("api_request_id")
+        with self._lock:
+            state = self._state(key)
+            if goal_hash:
+                state["pending_goal"] = goal_hash
+            if response_hash:
+                state["pending_response"] = response_hash
+            criteria, scope = self._contract_bundle(key[1], goal_hash)
+            state["pending_criteria"] = criteria
+            state["pending_scope"] = scope
+            state["pending_report"] = self._judge_report(messages)
+            # The pre/post auxiliary hooks share an API request id even when the
+            # post-turn judge has no parent turn identity.
+            if isinstance(request_id, str) and request_id:
+                if len(self._pending) >= _MAX_PENDING:
+                    self._pending.pop(next(iter(self._pending)))
+                existing = self._pending.get(request_id)
+                # A request id must not bridge two different sessions. An
+                # ambiguous id is deliberately unresolvable for turnless posts.
+                if request_id in self._pending and (
+                    existing is None or existing[0] != key
+                ):
+                    self._pending[request_id] = None
+                else:
+                    self._pending[request_id] = (
+                        key, goal_hash, response_hash,
+                        list(state["pending_criteria"]), state["pending_report"],
+                        state["pending_scope"],
+                    )
+
+    def after_auxiliary(self, **kwargs) -> None:
+        if kwargs.get("aux_task") != "goal_judge":
+            return
+        request_id = kwargs.get("api_request_id")
+        with self._lock:
+            pending = self._pending.pop(request_id, None) if isinstance(request_id, str) else None
+            explicit_key = self._key(kwargs)
+            if pending and explicit_key and pending[0] != explicit_key:
+                return  # Never merge a request from another explicit session.
+            key = explicit_key or (pending[0] if pending else None)
+            if key is None:
+                return
+            state = self._state(key)
+            if pending:
+                if pending[1]:
+                    state["pending_goal"] = pending[1]
+                if pending[2]:
+                    state["pending_response"] = pending[2]
+                state["pending_criteria"] = pending[3]
+                state["pending_report"] = pending[4]
+                state["pending_scope"] = pending[5]
+            response = kwargs.get("response")
+            error = kwargs.get("error")
+            if error is not None:
+                # Provider attempt errors are separate from goal-cycle verdicts.
+                self._record_attempt(
+                    key[1], "provider_error", kwargs.get("provider"), kwargs.get("model")
+                )
+                return
+            judge_text = _response_content(response)
+            verdict = _parse_verdict(judge_text)
+            reason_present, wait_target = review_metadata(judge_text)
+            native_gates = self._native_gate_evidence(key[1])
+            checks = evaluate(
+                state["pending_criteria"], state["pending_report"], state["references"]
+            )
+            self._record_cycle(
+                key[1], state, verdict, kwargs.get("provider"), kwargs.get("model"),
+                kwargs.get("api_duration"), native_gates, checks,
+                state["pending_scope"], reason_present, wait_target,
+            )
+            state.update(tool_calls=0, tool_failures=0, names=set(), receipts=[],
+                         references=[], pending_goal="", pending_response="",
+                         pending_criteria=[], pending_report="", pending_scope="")
+
+    def _contract_quality_advice(self, key: tuple[str, str]) -> dict | None:
+        """Advise once per active contract scope; do not mutate goal state."""
+        profile, session = key
+        try:
+            path = Path(profile) / "state.db"
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
+                row = db.execute("SELECT value FROM state_meta WHERE key=?", ("goal:" + session,)).fetchone()
+            if not row:
+                return None
+            entry = json.loads(row[0])
+            if not isinstance(entry, dict) or entry.get("status") != "active":
+                return None
+            if not contract_quality_flags(contract_fields(entry)):
+                return None
+            scope = _digest(json.dumps({"goal": entry.get("goal"), "contract": entry.get("contract"),
+                                       "subgoals": entry.get("subgoals")}, sort_keys=True, ensure_ascii=False))
+            with self._lock:
+                if self._contract_warned.get(key) == scope:
+                    return None
+                if key not in self._contract_warned and len(self._contract_warned) >= _MAX_SESSIONS:
+                    self._contract_warned.pop(next(iter(self._contract_warned)))
+                self._contract_warned[key] = scope
+            return {"context": (
+                "[Goal supervisor: possible contract ambiguity] A broad literal-absence scan may "
+                "conflict with required history or regression tests. Check the user's actual requirements. "
+                "Do not weaken or bypass the contract. If a criterion conflicts with required preservation, "
+                "present concrete evidence and ask the user to clarify or re-scope."
+            )}
+        except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError):
+            return None
+
+    def on_turn_start(self, **kwargs) -> dict | None:
+        """Advise on a structural contract risk or a proven repeated-idle anomaly.
+
+        Native turn context accepts {'context': str} from pre_llm_call.
+        Never change criteria, infer completion, or call another model.
+        """
+        key = self._key(kwargs)
+        if key is None or kwargs.get("parent_session_id"):
+            return None
+        advice = self._contract_quality_advice(key)
+        if advice is not None:
+            return advice
+        profile, session = key
+        try:
+            dbpath = Path(profile) / "plugin-data" / "goal-supervisor" / "data.db"
+            with sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True, timeout=0.15) as db:
+                cycle = db.execute(
+                    "SELECT id,at_utc,goal_hash,verdict,possible_stall FROM cycles "
+                    "WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                    (session,),
+                ).fetchone()
+            if not cycle or cycle[3] != "continue" or not cycle[4] or not cycle[2]:
+                return None
+            from datetime import datetime
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(cycle[1])).total_seconds()
+            if not 0 <= age <= 900:
+                return None
+            native_path = Path(profile) / "state.db"
+            with sqlite3.connect(native_path.as_uri() + "?mode=ro", uri=True, timeout=0.15) as db:
+                row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                                 ("goal:" + session,)).fetchone()
+            if not row:
+                return None
+            entry = json.loads(row[0])
+            if not isinstance(entry, dict) or entry.get("status") != "active":
+                return None
+            goal = entry.get("goal")
+            if not isinstance(goal, str):
+                return None
+            rendered = goal if len(goal) <= 2000 else goal[:2000] + "… [truncated]"
+            if _digest(rendered) != cycle[2]:
+                return None
+            # The judge's goal excerpt is capped at 2k. Two different full
+            # goals may share that prefix. Only advise when the FULL native
+            # goal+contract scope still matches the observed cycle.
+            _, current_scope = self._contract_bundle(session, cycle[2])
+            if not current_scope:
+                return None
+            with sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True, timeout=0.15) as db:
+                observed_scope = db.execute(
+                    "SELECT scope_hash FROM criterion_history "
+                    "WHERE cycle_id=? LIMIT 1", (cycle[0],)
+                ).fetchone()
+            if not observed_scope or observed_scope[0] != current_scope:
+                return None
+            with self._lock:
+                last = self._nudged_cycles.get(key)
+                if last and (last[0] == cycle[0] or time.time() - last[1] < 900):
+                    return None
+                if len(self._nudged_cycles) >= _MAX_SESSIONS:
+                    self._nudged_cycles.pop(next(iter(self._nudged_cycles)))
+                self._nudged_cycles[key] = (cycle[0], time.time())
+            return {"context": (
+                "[Goal supervisor: possible stagnation] Three identical "
+                "CONTINUE cycles had no observed tool calls. Check whether "
+                "work can advance, requires a real wait, or needs user input. "
+                "Prefer a concrete next step; do not infer goal completion."
+            )}
+        except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError):
+            return None
+
+    def _native_gate_evidence(self, session: str) -> list[tuple[str, str, str]]:
+        """Read native /goal gate outcomes without executing anything.
+
+        These are only proof that specific configured commands exited 0; they
+        are NOT proof the entire user goal is complete. An absent or stale
+        state row is not evidence. Called after the judge's provider response
+        but before Hermes saves the resulting verdict.
+        """
+        try:
+            path = Path(self._profile_factory()) / "state.db"
+            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25) as db:
+                row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                                 ("goal:" + session,)).fetchone()
+            if not row:
+                return []
+            entry = json.loads(row[0])
+            if not isinstance(entry, dict) or entry.get("status") != "active":
+                return []
+            goal = entry.get("goal")
+            if not isinstance(goal, str) or not goal:
+                return []
+            rendered = goal if len(goal) <= 2000 else goal[:2000] + "… [truncated]"
+            stored_hash = self._state((str(self._profile_factory()), session))["pending_goal"]
+            if not stored_hash or _digest(rendered) != stored_hash:
+                return []
+            # Must be the current evaluation, not an old gate result.
+            turn_at = float(entry.get("last_turn_at") or 0)
+            if not 0 <= time.time() - turn_at <= 600:
+                return []
+            gates = entry.get("gates")
+            if not isinstance(gates, list) or len(gates) > 64:
+                return []
+            result = []
+            for index, gate in enumerate(gates, 1):
+                if not isinstance(gate, dict) or not gate.get("command"):
+                    return []
+                passed = gate.get("last_exit_code") == 0
+                result.append((f"gate-{index}", "passed" if passed else "unknown",
+                               _digest(str(gate["command"])[:8192])))
+            return result
+        except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError):
+            return []
+
+    def _connect(self):
+        db = self._db_factory()
+        profile = str(self._profile_factory())
+        if profile not in self._initialized:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS cycles (
+                    id INTEGER PRIMARY KEY,
+                    at_utc TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    goal_hash TEXT NOT NULL,
+                    response_hash TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    duration_ms INTEGER,
+                    tool_calls INTEGER NOT NULL,
+                    tool_failures INTEGER NOT NULL,
+                    distinct_tools INTEGER NOT NULL,
+                    repeated_idle_cycles INTEGER NOT NULL,
+                    possible_stall INTEGER NOT NULL
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS cycles_session_id ON cycles(session_id, id)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS attempts (
+                    id INTEGER PRIMARY KEY,
+                    at_utc TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS evidence (
+                    cycle_id INTEGER PRIMARY KEY,
+                    reported INTEGER NOT NULL,
+                    tool_ok INTEGER NOT NULL,
+                    tool_error INTEGER NOT NULL,
+                    tool_unknown INTEGER NOT NULL,
+                    receipts_capped INTEGER NOT NULL,
+                    native_gate_total INTEGER NOT NULL,
+                    native_gate_passed INTEGER NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS receipts (
+                    cycle_id INTEGER NOT NULL,
+                    source TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS receipts_cycle_id ON receipts(cycle_id)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS contract_checks (
+                    cycle_id INTEGER NOT NULL,
+                    field TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    criterion_hash TEXT NOT NULL,
+                    references_count INTEGER NOT NULL,
+                    report_hits INTEGER NOT NULL,
+                    tool_arg_hits INTEGER NOT NULL,
+                    tool_output_hits INTEGER NOT NULL,
+                    correlated_hits INTEGER NOT NULL,
+                    assessment TEXT NOT NULL,
+                    PRIMARY KEY (cycle_id, field, position)
+                )
+            """)
+            init_history(db)
+            init_review(db)
+            db.commit()
+            self._initialized.add(profile)
+        return db
+
+    @staticmethod
+    def _bounded_str(value: Any, limit: int = 80) -> str:
+        return value[:limit] if isinstance(value, str) else ""
+
+    def _record_attempt(self, session: str, outcome: str, provider: Any, model: Any) -> None:
+        db = self._connect()
+        try:
+            with db:
+                db.execute(
+                    "INSERT INTO attempts(at_utc,session_id,outcome,provider,model) VALUES (?,?,?,?,?)",
+                    (_timestamp(), session, outcome, self._bounded_str(provider),
+                     self._bounded_str(model)),
+                )
+                if db.execute("SELECT last_insert_rowid()").fetchone()[0] % _PRUNE_EVERY == 0:
+                    db.execute("DELETE FROM attempts WHERE id NOT IN "
+                               "(SELECT id FROM attempts ORDER BY id DESC LIMIT ?)", (_MAX_ATTEMPTS,))
+        finally:
+            db.close()
+
+    def _record_cycle(
+        self, session: str, state: dict, verdict: str, provider: Any, model: Any,
+        duration: Any, native_gates: list[tuple[str, str, str]] | None = None,
+        checks: list[dict] | None = None,
+        scope_hash: str = "",
+        reason_present: bool = False,
+        wait_target: str = "none",
+    ) -> None:
+        db = self._connect()
+        try:
+            previous = db.execute(
+                "SELECT goal_hash,response_hash,verdict,tool_calls,repeated_idle_cycles "
+                "FROM cycles WHERE session_id=? ORDER BY id DESC LIMIT 1", (session,)
+            ).fetchone()
+            calls = state["tool_calls"]
+            goal_hash = state["pending_goal"]
+            reply_hash = state["pending_response"]
+            repeated = 0
+            # No-tool cycles are ambiguous until this plugin has actually seen a
+            # tool from this session. In particular, activation mid-turn must
+            # never be mistaken for an idle agent.
+            tool_coverage = calls > 0 or db.execute(
+                "SELECT 1 FROM cycles WHERE session_id=? AND tool_calls>0 LIMIT 1",
+                (session,),
+            ).fetchone() is not None
+            if (verdict == "continue" and tool_coverage and calls == 0
+                    and goal_hash and reply_hash):
+                repeated = 1
+                if (previous and previous[0] == goal_hash and previous[1] == reply_hash
+                        and previous[2] == "continue" and previous[3] == 0):
+                    repeated = previous[4] + 1
+            duration_ms = None
+            try:
+                if duration is not None:
+                    duration_ms = max(0, min(int(float(duration) * 1000), 3_600_000))
+            except (TypeError, ValueError, OverflowError):
+                pass
+            with db:
+                db.execute(
+                    "INSERT INTO cycles(at_utc,session_id,goal_hash,response_hash,verdict,"
+                    "provider,model,duration_ms,tool_calls,tool_failures,distinct_tools,"
+                    "repeated_idle_cycles,possible_stall) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (_timestamp(), session, goal_hash, reply_hash, verdict,
+                     self._bounded_str(provider), self._bounded_str(model), duration_ms,
+                     calls, state["tool_failures"], len(state["names"]),
+                     repeated, int(repeated >= 3)),
+                )
+                cycle_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+                observed = state["receipts"]
+                gates = native_gates or []
+                db.execute(
+                    "INSERT INTO evidence(cycle_id,reported,tool_ok,tool_error,tool_unknown,"
+                    "receipts_capped,native_gate_total,native_gate_passed) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (cycle_id, int(bool(reply_hash)),
+                     sum(outcome == "ok" for _, outcome, _ in observed),
+                     sum(outcome == "error" for _, outcome, _ in observed),
+                     sum(outcome == "unknown" for _, outcome, _ in observed),
+                     int(calls > len(observed)), len(gates),
+                     sum(outcome == "passed" for _, outcome, _ in gates)),
+                )
+                for label, outcome, fingerprint in observed:
+                    db.execute(
+                        "INSERT INTO receipts(cycle_id,source,label,outcome,fingerprint) "
+                        "VALUES (?,?,?,?,?)",
+                        (cycle_id, "tool_hook", label, outcome, fingerprint),
+                    )
+                for label, outcome, fingerprint in gates:
+                    db.execute(
+                        "INSERT INTO receipts(cycle_id,source,label,outcome,fingerprint) "
+                        "VALUES (?,?,?,?,?)",
+                        (cycle_id, "native_goal_gate", label, outcome, fingerprint),
+                    )
+                for criterion in checks or []:
+                    db.execute(
+                        "INSERT INTO contract_checks(cycle_id,field,position,criterion_hash,"
+                        "references_count,report_hits,tool_arg_hits,tool_output_hits,"
+                        "correlated_hits,assessment) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (cycle_id, criterion["field"], criterion["position"],
+                         criterion["criterion_hash"], criterion["references"],
+                         criterion["report_hits"], criterion["tool_arg_hits"],
+                         criterion["tool_output_hits"], criterion["correlated_hits"],
+                         criterion["assessment"]),
+                    )
+                record_history(
+                    db, cycle_id=cycle_id, session_id=session, scope_hash=scope_hash,
+                    checks=checks or [],
+                )
+                record_review(
+                    db, cycle_id, verdict, checks or [], scope_hash,
+                    reason_present, wait_target, repeated >= 3,
+                    contract_flags=contract_quality_flags(state["pending_criteria"]) if scope_hash else (),
+                )
+                if cycle_id % _PRUNE_EVERY == 0:
+                    db.execute("DELETE FROM cycles WHERE id NOT IN "
+                               "(SELECT id FROM cycles ORDER BY id DESC LIMIT ?)", (_MAX_CYCLES,))
+                    db.execute("DELETE FROM evidence WHERE cycle_id NOT IN (SELECT id FROM cycles)")
+                    db.execute("DELETE FROM receipts WHERE cycle_id NOT IN (SELECT id FROM cycles)")
+                    db.execute("DELETE FROM contract_checks WHERE cycle_id NOT IN (SELECT id FROM cycles)")
+                    prune_history(db)
+                    prune_review(db)
+        finally:
+            db.close()
