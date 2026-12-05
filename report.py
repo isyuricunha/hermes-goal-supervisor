@@ -30,6 +30,7 @@ def main() -> int:
         contract_available = _has_table(db, "contract_checks")
         history_available = _has_table(db, "criterion_history")
         audit_available = _has_table(db, "verdict_audits")
+        progress_available = _has_table(db, "cycle_progress")
         print(f"Goal-supervisor: {cycles} judge cycles; {attempts} failed provider attempts.")
         print("Tool execution and matching references are observations, not proof of goal completion.")
         rows = db.execute(
@@ -48,6 +49,17 @@ def main() -> int:
              reported, ok, errors, unknown, capped, gate_total, gate_passed) = row
             print(f"- session={session[:30]} at={when} verdict={verdict} "
                   f"tools={tools} failed_tools={failed} possible_stall={bool(stall)}")
+            if progress_available:
+                activity = db.execute(
+                    "SELECT repeated_todo_cycles,repeated_todo_replay_cycles "
+                    "FROM cycle_progress WHERE cycle_id=?",
+                    (cycle_id,)).fetchone()
+                if activity and activity[0]:
+                    print(f"  Unchanged TODO-only CONTINUE cycles: {activity[0]}"
+                          + ("; POSSIBLE_STAGNATION_REVIEW" if activity[0] >= 3 else ""))
+                if activity and activity[1] >= 2 and activity[0] == 0:
+                    print(f"  Repeated TODO replay cycles: {activity[1]}; "
+                          "other tools may have progressed; review redundant calls.")
             if reported is None:
                 print("  Evidence ledger: legacy cycle (not collected yet).")
             else:

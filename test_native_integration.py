@@ -1,0 +1,104 @@
+"""Optional integration with an existing Hermes checkout and its interpreter.
+
+Run with HERMES_NATIVE_SOURCE pointing to the checkout. The subprocess uses
+an isolated temporary profile and a simulated judge, never a live provider.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+@unittest.skipUnless(os.environ.get("HERMES_NATIVE_SOURCE"), "native Hermes checkout not requested")
+class NativeIntegrationTests(unittest.TestCase):
+    def test_native_goal_todo_and_persistence(self):
+        root = Path(__file__).resolve().parent
+        source = Path(os.environ["HERMES_NATIVE_SOURCE"]).resolve()
+        with tempfile.TemporaryDirectory(prefix="goal-supervisor-native-") as profile:
+            env = dict(os.environ, HERMES_HOME=profile, PYTHONDONTWRITEBYTECODE="1",
+                       PYTHONPATH=os.pathsep.join((str(root), str(source))))
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", NATIVE_PROBE],
+                cwd=root, env=env, text=True, capture_output=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+NATIVE_PROBE = """
+from pathlib import Path
+import os
+import sqlite3
+import json
+from contextlib import closing
+from unittest.mock import patch
+from hermes_cli.goals import (
+    GoalManager, GoalContract, load_goal, JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE,
+)
+from tools.todo_tool import TodoStore, todo_tool
+from core import GoalSupervisor
+from progress import todo_snapshot
+
+home = Path(os.environ["HERMES_HOME"])
+dbpath = home / "plugin-data" / "goal-supervisor" / "data.db"
+dbpath.parent.mkdir(parents=True)
+session = "goal-supervisor-probe"
+supervisor = GoalSupervisor(lambda: sqlite3.connect(dbpath), lambda: str(home))
+manager = GoalManager(session)
+manager.set("Verify routes", contract=GoalContract(verification="Show GET and build output"))
+store = TodoStore()
+todo_tool([{"id": "1", "content": "Verify routes", "status": "completed"}], store=store)
+reason = "Missing build output from the final report."
+
+def judge(goal, last_response, **kwargs):
+    prompt = JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE.format(
+        goal=goal, contract_block=kwargs["contract"].render_block(),
+        response=last_response, background_block="", current_time="now",
+    )
+    supervisor.before_auxiliary(
+        aux_task="goal_judge", session_id=session, api_request_id="probe",
+        request_messages=[{"role": "user", "content": prompt}],
+    )
+    supervisor.after_auxiliary(
+        aux_task="goal_judge", api_request_id="probe",
+        response={"assistant_message": {"content": json.dumps({
+            "verdict": "continue", "reason": reason,
+        })}},
+    )
+    return "continue", reason, False, None, False
+
+with patch("hermes_cli.goals.judge_goal", side_effect=judge):
+    for cycle in range(3):
+        for _ in range(5):
+            result = todo_tool([], merge=True, store=store)
+            assert todo_snapshot(result)
+            supervisor.on_tool(
+                session_id=session, tool_name="todo_list", status="ok",
+                args={"todos": [], "merge": True}, result=result,
+            )
+        decision = manager.evaluate_after_turn("Guardrail stopped repeated updates.")
+        assert decision["verdict"] == "continue"
+        saved = load_goal(session)
+        assert saved is not None and saved.last_reason == reason
+        context = supervisor.on_turn_start(
+            session_id=session, user_message=decision["continuation_prompt"],
+        )
+        assert context and reason in context["context"], context
+        assert supervisor.on_turn_start(
+            session_id=session, user_message=decision["continuation_prompt"],
+        ) is None
+        assert ("possible stagnation" in context["context"]) == (cycle == 2), context
+
+with closing(sqlite3.connect(dbpath)) as db:
+    counts = db.execute(
+        "SELECT repeated_todo_cycles FROM cycle_progress ORDER BY cycle_id"
+    ).fetchall()
+    assert counts == [(1,), (2,), (3,)], counts
+    assert reason not in " ".join(db.iterdump())
+assert load_goal(session).status == "active"
+"""
+
+
+if __name__ == "__main__":
+    unittest.main()

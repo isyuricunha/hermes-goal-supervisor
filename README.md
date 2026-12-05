@@ -40,6 +40,8 @@ for install, update, and removal controls.
 Use native `/goal draft` and `/goal show` as usual. The supervisor observes
 tool and judge events automatically. Structural risks or repeated idle
 cycles may produce a bounded advisory; the native judge remains authoritative.
+When a goal is continued after rejection, the worker can also receive the
+previous native judge's explanation, without another inference call.
 
 The report is local and read-only:
 
@@ -157,6 +159,42 @@ the user to clarify conflicting criteria. The plugin does not rewrite contracts,
 change verdicts, modify native state, or invoke a model. No schema migration is
 needed. Native state is read-only.
 
+## Cross-turn TODO stagnation and judge feedback
+
+- Each successful native `todo_list` result is fingerprinted by its actual
+  task list (IDs, content, status, parent and order), excluding revision and
+  summary counters. Repeated read/empty-merge calls with an unchanged list
+  are not evidence that work advanced.
+- Three consecutive `continue` cycles containing only successful TODO calls
+  with the same stable task snapshot trigger a **possible stagnation** signal.
+  Changed snapshots, other tools, failed/unknown results, scope changes and
+  stale cycles break the sequence. This deliberately favors false negatives
+  over treating legitimate polling or work as a proven stall.
+- Two consecutive cycles with at least five identical successful TODO
+  snapshots each, mixed with other tool activity in the latest cycle, get
+  a separate replay advisory. This identifies repetitive bookkeeping
+  without claiming that the other tools failed to advance the goal.
+- The additive `cycle_progress` table stores only hashes and counts, scoped
+  to the full native goal, contract, subgoals, creation time and session.
+  Old databases are preserved; older cycles are not reclassified.
+- For a matching native automatic continuation, the existing `pre_llm_call`
+  hook reads the active goal's fresh `last_reason` and `last_verdict` from
+  native state. It supplies a bounded (1,200-character reason) quoted
+  assessment and corrective guidance once per observed rejection in memory.
+  Ordinary chat, child sessions, paused goals, stale reasons and explicit
+  quality-gate failures are excluded. Already included native feedback is
+  not duplicated.
+- The judge's text is untrusted model output, not authorization or verified
+  evidence. No new raw reason is persisted by the plugin; normal Hermes
+  context/history policies still apply. The native state and decisions remain
+  unchanged. This is an advisory, not a hard cross-turn stop or semantic
+  proof of completion.
+- The local report distinguishes repeated TODO-only cycles from the original
+  repeated-idle metric. No added dependency or model calls.
+
+See the [native hooks documentation](https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks)
+and [upstream continuation-feedback issue](https://github.com/NousResearch/hermes-agent/issues/137546).
+
 ## Observations
 
 - Tool receipts contain bounded tool identifiers, explicit outcome
@@ -171,7 +209,7 @@ needed. Native state is read-only.
   to the next main-agent turn for such an anomaly. It verifies the current
   active goal still matches, checks freshness (15 minutes), and deduplicates
   by cycle and throttles reminders to at most one per 15 minutes.
-  Ordinary loops are untouched. It does not inject proof claims or
+  This legacy idle advisory is separate from the continuation feedback above. It does not inject proof claims or
   override goal state.
 - Network/provider-attempt failures are separate from final judge verdicts.
 - Everything is profile/session scoped with bounded SQLite retention.
@@ -207,7 +245,16 @@ hermes plugins doctor --ci .
 ```
 
 The automated tests use temporary fixtures and do not require a model API
-key or an active gateway. GitHub Actions tests Python 3.10 through 3.14.
+key or an active gateway.
+ An optional native integration test uses a
+real GoalManager, TodoStore and persistence store, with simulated judge
+responses and an isolated profile. Run it with the Python interpreter
+from the existing Hermes environment:
+
+```bash
+HERMES_NATIVE_SOURCE=/path/to/hermes-agent python -B -m unittest test_native_integration -v
+```
+ GitHub Actions tests Python 3.10 through 3.14.
 Releases use Conventional Commits and Python Semantic Release, with the
 plugin manifest and project version kept in sync.
 

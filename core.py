@@ -1,4 +1,4 @@
-"""Read-only, privacy-minimizing telemetry for Hermes /goal.
+"""Read-only, privacy-minimizing telemetry and bounded advice for Hermes /goal.
 
 Never reads project files, intercepts responses, makes LLM calls, or alters goal state.
 Tool activity is NOT evidence of completed work. An anomaly is only a signal for review.
@@ -20,11 +20,13 @@ from typing import Any, Callable
 
 try:
     from .contract_evidence import contract_fields, evaluate, tool_reference_hashes
+    from .progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from .contract_quality import contract_quality_flags
     from .history import initialize as init_history, record as record_history, prune as prune_history
     from .verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
 except ImportError:  # Standalone offline tests import core.py directly.
     from contract_evidence import contract_fields, evaluate, tool_reference_hashes
+    from progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from contract_quality import contract_quality_flags
     from history import initialize as init_history, record as record_history, prune as prune_history
     from verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
@@ -158,6 +160,7 @@ class GoalSupervisor:
         self._initialized: set[str] = set()
         self._nudged_cycles: dict[tuple[str, str], tuple[int, float]] = {}
         self._contract_warned: dict[tuple[str, str], str] = {}
+        self._feedback_seen: dict[tuple[str, str], tuple] = {}
 
     def _key(self, kwargs: dict) -> tuple[str, str] | None:
         session = kwargs.get("session_id")
@@ -175,6 +178,9 @@ class GoalSupervisor:
                 "pending_goal": "", "pending_response": "",
                 "receipts": [], "references": [],
                 "pending_criteria": [], "pending_report": "", "pending_scope": "",
+                "todo_only": True, "todo_state": "", "todo_changed": False,
+                "todo_calls": 0, "todo_unknown": False,
+                "progress_scope": "",
             }
         return self._sessions[key]
 
@@ -200,6 +206,16 @@ class GoalSupervisor:
                 outcome = "unknown"
             if outcome == "error":
                 state["tool_failures"] += 1
+            snapshot = todo_snapshot(kwargs.get("result")) if name == "todo_list" and outcome == "ok" else ""
+            if name == "todo_list" and not snapshot:
+                state["todo_unknown"] = True
+            if not snapshot:
+                state["todo_only"] = False
+            else:
+                state["todo_calls"] += 1
+                if state["todo_state"] and state["todo_state"] != snapshot:
+                    state["todo_changed"] = True
+                state["todo_state"] = snapshot
             if len(state["receipts"]) < 64:
                 # Hash only bounded material and never persist raw output or arguments.
                 result = kwargs.get("result")
@@ -229,7 +245,7 @@ class GoalSupervisor:
         path = home / "state.db"
         matches = []
         try:
-            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25) as db:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
                 rows = db.execute(
                     "SELECT key,value FROM state_meta WHERE key LIKE 'goal:%' LIMIT 2000"
                 ).fetchall()
@@ -264,7 +280,7 @@ class GoalSupervisor:
             return [], ""
         try:
             path = Path(self._profile_factory()) / "state.db"
-            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25) as db:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
                 row = db.execute("SELECT value FROM state_meta WHERE key=?",
                                  ("goal:" + session,)).fetchone()
             if not row:
@@ -316,6 +332,13 @@ class GoalSupervisor:
             state["pending_criteria"] = criteria
             state["pending_scope"] = scope
             state["pending_report"] = self._judge_report(messages)
+            active = self._native_active_goal(key[1])
+            native_goal = active.get("goal")
+            state["progress_scope"] = ""
+            if isinstance(native_goal, str) and native_goal:
+                rendered = native_goal if len(native_goal) <= 2000 else native_goal[:2000] + "… [truncated]"
+                if _digest(rendered) == goal_hash:
+                    state["progress_scope"] = progress_scope_hash(active)
             # The pre/post auxiliary hooks share an API request id even when the
             # post-turn judge has no parent turn identity.
             if isinstance(request_id, str) and request_id:
@@ -332,7 +355,7 @@ class GoalSupervisor:
                     self._pending[request_id] = (
                         key, goal_hash, response_hash,
                         list(state["pending_criteria"]), state["pending_report"],
-                        state["pending_scope"],
+                        state["pending_scope"], state["progress_scope"],
                     )
 
     def after_auxiliary(self, **kwargs) -> None:
@@ -356,6 +379,7 @@ class GoalSupervisor:
                 state["pending_criteria"] = pending[3]
                 state["pending_report"] = pending[4]
                 state["pending_scope"] = pending[5]
+                state["progress_scope"] = pending[6]
             response = kwargs.get("response")
             error = kwargs.get("error")
             if error is not None:
@@ -378,7 +402,9 @@ class GoalSupervisor:
             )
             state.update(tool_calls=0, tool_failures=0, names=set(), receipts=[],
                          references=[], pending_goal="", pending_response="",
-                         pending_criteria=[], pending_report="", pending_scope="")
+                         pending_criteria=[], pending_report="", pending_scope="",
+                         todo_only=True, todo_state="", todo_changed=False, progress_scope="",
+                         todo_calls=0, todo_unknown=False)
 
     def _contract_quality_advice(self, key: tuple[str, str]) -> dict | None:
         """Advise once per active contract scope; do not mutate goal state."""
@@ -411,8 +437,73 @@ class GoalSupervisor:
         except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError):
             return None
 
+    def _native_active_goal(self, session: str) -> dict:
+        """Read the authoritative state, without creating or modifying it."""
+        try:
+            path = Path(self._profile_factory()) / "state.db"
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
+                row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                                 ("goal:" + session,)).fetchone()
+            entry = json.loads(row[0]) if row else None
+            return entry if isinstance(entry, dict) and entry.get("status") == "active" else {}
+        except (sqlite3.Error, OSError, TypeError, ValueError):
+            return {}
+
+    def _continuation_advice(self, key: tuple[str, str], message: Any) -> str:
+        """Deliver only fresh native CONTINUE feedback to the matching goal turn."""
+        if not isinstance(message, str) or "[Continuing toward your standing goal]" not in message[:100]:
+            return ""
+        profile, session = key
+        entry = self._native_active_goal(session)
+        if not continuation_matches(message, entry.get("goal")):
+            return ""
+        if entry.get("last_verdict") != "continue":
+            return ""
+        reason = entry.get("last_reason")
+        if not isinstance(reason, str) or not reason.strip():
+            return ""
+        try:
+            age = time.time() - float(entry.get("last_turn_at", 0))
+            if not 0 <= age <= 900:
+                return ""
+            scope = progress_scope_hash(entry)
+            marker = (scope, entry.get("turns_used"), entry.get("last_turn_at"), _digest(reason))
+        except (TypeError, ValueError, OverflowError):
+            return ""
+        with self._lock:
+            if self._feedback_seen.get(key) == marker:
+                return ""
+            if key not in self._feedback_seen and len(self._feedback_seen) >= _MAX_SESSIONS:
+                self._feedback_seen.pop(next(iter(self._feedback_seen)))
+            self._feedback_seen[key] = marker
+        # Do not duplicate feedback when an upstream Hermes release already sends it.
+        parts = [] if reason.strip() in message else [feedback_text(reason)]
+        try:
+            dbpath = Path(profile) / "plugin-data" / "goal-supervisor" / "data.db"
+            with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
+                row = db.execute(
+                    "SELECT p.scope_hash,p.repeated_todo_cycles,c.verdict,c.at_utc,"
+                    "p.repeated_todo_replay_cycles "
+                    "FROM cycles c LEFT JOIN cycle_progress p ON p.cycle_id=c.id "
+                    "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
+            if (row and row[0] == scope and row[2] == "continue"
+                    and 0 <= (datetime.now(timezone.utc) - datetime.fromisoformat(row[3])).total_seconds() <= 900):
+                if row[1] >= 3:
+                    parts.append("[Goal supervisor: possible stagnation] Three or more CONTINUE cycles "
+                                 "observed the same TODO state and no other observed tool activity. "
+                                 "Task-list bookkeeping is not new verification. Take a different concrete "
+                                 "step or report the real blocker; preserve the user's scope.")
+                elif row[4] >= 2 and row[1] == 0:
+                    parts.append("[Goal supervisor: repeated TODO replay] Multiple CONTINUE cycles "
+                                 "contained at least five unchanged TODO results each. Other tools may "
+                                 "have advanced the task. Stop redundant TODO calls and use actual "
+                                 "verification evidence to address the judge's assessment.")
+        except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError):
+            pass
+        return "\n".join(parts)
+
     def on_turn_start(self, **kwargs) -> dict | None:
-        """Advise on a structural contract risk or a proven repeated-idle anomaly.
+        """Advise on native rejection feedback, structural risks or observed stagnation.
 
         Native turn context accepts {'context': str} from pre_llm_call.
         Never change criteria, infer completion, or call another model.
@@ -420,13 +511,16 @@ class GoalSupervisor:
         key = self._key(kwargs)
         if key is None or kwargs.get("parent_session_id"):
             return None
+        feedback = self._continuation_advice(key, kwargs.get("user_message"))
         advice = self._contract_quality_advice(key)
+        if feedback:
+            return {"context": "\n".join([feedback, advice["context"]] if advice else [feedback])}
         if advice is not None:
             return advice
         profile, session = key
         try:
             dbpath = Path(profile) / "plugin-data" / "goal-supervisor" / "data.db"
-            with sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True, timeout=0.15) as db:
+            with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
                 cycle = db.execute(
                     "SELECT id,at_utc,goal_hash,verdict,possible_stall FROM cycles "
                     "WHERE session_id=? ORDER BY id DESC LIMIT 1",
@@ -439,7 +533,7 @@ class GoalSupervisor:
             if not 0 <= age <= 900:
                 return None
             native_path = Path(profile) / "state.db"
-            with sqlite3.connect(native_path.as_uri() + "?mode=ro", uri=True, timeout=0.15) as db:
+            with closing(sqlite3.connect(native_path.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
                 row = db.execute("SELECT value FROM state_meta WHERE key=?",
                                  ("goal:" + session,)).fetchone()
             if not row:
@@ -459,7 +553,7 @@ class GoalSupervisor:
             _, current_scope = self._contract_bundle(session, cycle[2])
             if not current_scope:
                 return None
-            with sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True, timeout=0.15) as db:
+            with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
                 observed_scope = db.execute(
                     "SELECT scope_hash FROM criterion_history "
                     "WHERE cycle_id=? LIMIT 1", (cycle[0],)
@@ -492,7 +586,7 @@ class GoalSupervisor:
         """
         try:
             path = Path(self._profile_factory()) / "state.db"
-            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25) as db:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
                 row = db.execute("SELECT value FROM state_meta WHERE key=?",
                                  ("goal:" + session,)).fetchone()
             if not row:
@@ -595,6 +689,13 @@ class GoalSupervisor:
                     PRIMARY KEY (cycle_id, field, position)
                 )
             """)
+            db.execute("""CREATE TABLE IF NOT EXISTS cycle_progress (
+                cycle_id INTEGER PRIMARY KEY,
+                scope_hash TEXT NOT NULL,
+                todo_hash TEXT NOT NULL,
+                repeated_todo_cycles INTEGER NOT NULL,
+                repeated_todo_replay_cycles INTEGER NOT NULL
+            )""")
             init_history(db)
             init_review(db)
             db.commit()
@@ -651,6 +752,35 @@ class GoalSupervisor:
                 if (previous and previous[0] == goal_hash and previous[1] == reply_hash
                         and previous[2] == "continue" and previous[3] == 0):
                     repeated = previous[4] + 1
+            # Separate TODO-only stagnation from the legacy exact idle detector.
+            # Require a matching full active goal, stable snapshots throughout each
+            # cycle, and the same snapshot across consecutive CONTINUE cycles.
+            todo_repeated = 0
+            replay_repeated = 0
+            todo_hash = ""
+            active = self._native_active_goal(session)
+            native_goal = active.get("goal")
+            progress_scope = ""
+            if isinstance(native_goal, str) and native_goal:
+                rendered = native_goal if len(native_goal) <= 2000 else native_goal[:2000] + "… [truncated]"
+                if _digest(rendered) == goal_hash:
+                    candidate = progress_scope_hash(active)
+                    if state["progress_scope"] == candidate:
+                        progress_scope = candidate
+            if (verdict == "continue" and progress_scope and state["todo_calls"] > 0
+                    and not state["todo_unknown"] and not state["todo_changed"] and state["todo_state"]):
+                todo_hash = state["todo_state"]
+                prior = db.execute(
+                    "SELECT p.scope_hash,p.todo_hash,p.repeated_todo_cycles,c.verdict,c.at_utc,"
+                    "p.repeated_todo_replay_cycles "
+                    "FROM cycles c LEFT JOIN cycle_progress p ON c.id=p.cycle_id "
+                    "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
+                same = (prior and prior[:2] == (progress_scope, todo_hash) and prior[3] == "continue"
+                        and 0 <= (datetime.now(timezone.utc) - datetime.fromisoformat(prior[4])).total_seconds() <= 900)
+                if state["todo_only"]:
+                    todo_repeated = (prior[2] if same else 0) + 1
+                if state["todo_calls"] >= 5:
+                    replay_repeated = (prior[5] if same else 0) + 1
             duration_ms = None
             try:
                 if duration is not None:
@@ -668,6 +798,8 @@ class GoalSupervisor:
                      repeated, int(repeated >= 3)),
                 )
                 cycle_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+                db.execute("INSERT INTO cycle_progress VALUES(?,?,?,?,?)",
+                           (cycle_id, progress_scope, todo_hash, todo_repeated, replay_repeated))
                 observed = state["receipts"]
                 gates = native_gates or []
                 db.execute(
@@ -719,6 +851,7 @@ class GoalSupervisor:
                     db.execute("DELETE FROM evidence WHERE cycle_id NOT IN (SELECT id FROM cycles)")
                     db.execute("DELETE FROM receipts WHERE cycle_id NOT IN (SELECT id FROM cycles)")
                     db.execute("DELETE FROM contract_checks WHERE cycle_id NOT IN (SELECT id FROM cycles)")
+                    db.execute("DELETE FROM cycle_progress WHERE cycle_id NOT IN (SELECT id FROM cycles)")
                     prune_history(db)
                     prune_review(db)
         finally:
