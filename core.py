@@ -656,7 +656,8 @@ class GoalSupervisor:
             for index, gate in enumerate(gates, 1):
                 if not isinstance(gate, dict) or not gate.get("command"):
                     return []
-                passed = gate.get("last_exit_code") == 0
+                code = gate.get("last_exit_code")
+                passed = type(code) is int and code == 0
                 result.append((f"gate-{index}", "passed" if passed else "unknown",
                                _digest(str(gate["command"])[:8192])))
             return result

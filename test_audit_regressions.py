@@ -359,3 +359,15 @@ class AuditRegressions(unittest.TestCase):
         self.assertTrue(a & b)
         self.assertEqual(a & b,anchors(r"docs\Result.md"))
         self.assertEqual(tool_reference_hashes(Bad(),Bad()),(set(),set()))
+
+    def test_boolean_gate_exit_code_is_not_passed(self):
+        from core import GoalSupervisor,_digest
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d);s=GoalSupervisor(lambda:sqlite3.connect(home/"events.db"),lambda:d)
+            entry={"status":"active","goal":"goal","last_turn_at":time.time(),"gates":[{"command":"check","last_exit_code":False}]}
+            with sqlite3.connect(home/"state.db") as db:
+                db.execute("create table state_meta(key text primary key,value text)")
+                db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps(entry)))
+            s._state((d,"s"))["pending_goal"]=_digest("goal")
+            self.assertEqual(s._native_gate_evidence("s")[0][1],"unknown")
