@@ -56,3 +56,18 @@ class AuditRegressions(unittest.TestCase):
         from contract_evidence import anchors
         self.assertFalse(anchors("docs/Result.md") & anchors("docs/result.md"))
         self.assertTrue(anchors("docs/Result.md") & anchors("docs/Result.md"))
+
+    def test_capped_receipts_mark_criterion_history_partial(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d); path=home/"events.db"
+            with sqlite3.connect(home/"state.db") as db:
+                db.execute("create table state_meta(key text primary key,value text)")
+                db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps({"status":"active","goal":"Ship the project","contract":{"verification":"docs/result.md"}})))
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            for _ in range(65): s.on_tool(session_id="s",tool_name="terminal",status="ok",result="docs/result.md")
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(response="docs/result.md"))
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select sampled from criterion_history").fetchone(),(1,))

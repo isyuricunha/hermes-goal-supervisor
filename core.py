@@ -382,6 +382,9 @@ class GoalSupervisor:
             checks = evaluate(
                 state["pending_criteria"], state["pending_report"], state["references"]
             )
+            if state["tool_calls"] > len(state["receipts"]):
+                for criterion in checks:
+                    criterion["_sampled"] = True
             self._record_cycle(
                 key[1], state, verdict, kwargs.get("provider"), kwargs.get("model"),
                 kwargs.get("api_duration"), native_gates, checks,
