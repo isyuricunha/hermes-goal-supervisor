@@ -81,10 +81,21 @@ def _message_text(message: Any) -> str:
     if not isinstance(message, dict):
         return ""
     value = message.get("content")
+    limit = 262144
     if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        return "\n".join(str(part.get("text", "")) for part in value if isinstance(part, dict))
+        return value if len(value) <= limit else ""
+    if isinstance(value, list) and len(value) <= 128:
+        parts = []
+        total = 0
+        for part in value:
+            text = part.get("text") if isinstance(part, dict) else None
+            if not isinstance(text, str):
+                continue
+            total += len(text) + 1
+            if total > limit:
+                return ""
+            parts.append(text)
+        return "\n".join(parts)
     return ""
 
 

@@ -526,3 +526,12 @@ class AuditRegressions(unittest.TestCase):
             self.assertEqual(_parse_verdict(raw),"unknown",raw)
             self.assertEqual(metadata(raw),(False,"none"),raw)
         self.assertEqual(_parse_verdict('Result: {"verdict":"continue"} end'),"continue")
+
+    def test_native_content_parts_are_bounded_and_not_coerced(self):
+        from core import _message_text,_request_fingerprints
+        class Bad:
+            def __str__(self):raise AssertionError("not text")
+        self.assertEqual(_message_text({"content":[{"text":Bad()},{"text":"ok"}]}),"ok")
+        self.assertEqual(_message_text({"content":"x"*262145}),"")
+        self.assertEqual(_message_text({"content":[{"text":"x"*200000},{"text":"y"*100000}]}),"")
+        self.assertEqual(_request_fingerprints([{"role":"user","content":"x"*262145}]),("",""))
