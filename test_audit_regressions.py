@@ -45,3 +45,9 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(metadata('{"verdict":"wait","wait_on_pid":true}'),(False,"none"))
         self.assertEqual(metadata('{"verdict":"wait","wait_for_seconds":1.9}'),(False,"none"))
         self.assertEqual(metadata('{"verdict":"wait","wait_on_pid":"42"}'),(False,"pid"))
+
+    def test_deep_tool_payload_fails_open(self):
+        from contract_evidence import tool_reference_hashes
+        deep=[]
+        for _ in range(2000): deep=[deep]
+        self.assertEqual(tool_reference_hashes(deep,deep),(set(),set()))

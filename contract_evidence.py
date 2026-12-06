@@ -52,14 +52,14 @@ def tool_reference_hashes(args: Any, result: Any) -> tuple[set[str], set[str]]:
     """Inspect bounded transient inputs; return only opaque hashes."""
     try:
         raw_args = json.dumps(args, ensure_ascii=False, default=str)[:16384]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError, UnicodeError):
         raw_args = ""
     if isinstance(result, str):
         raw_result = result[:32768]
     else:
         try:
             raw_result = json.dumps(result, ensure_ascii=False, default=str)[:32768]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError, UnicodeError):
             raw_result = ""
     return anchors(raw_args), anchors(raw_result)
 
