@@ -23,6 +23,7 @@ try:
     from .contract_evidence import contract_fields, evaluate, tool_reference_observation
     from .progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from .judge_payload import parse_object
+    from .diagnostics import initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
     from .contract_quality import contract_quality_flags
     from .history import initialize as init_history, record as record_history, prune as prune_history
     from .verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
@@ -30,6 +31,7 @@ except ImportError:  # Standalone offline tests import core.py directly.
     from contract_evidence import contract_fields, evaluate, tool_reference_observation
     from progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from judge_payload import parse_object
+    from diagnostics import initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
     from contract_quality import contract_quality_flags
     from history import initialize as init_history, record as record_history, prune as prune_history
     from verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
@@ -371,7 +373,7 @@ class GoalSupervisor:
 
     @staticmethod
     def _judge_report(messages: Any) -> str:
-        return _native_prompt_sections(messages)[1][:4096]
+        return _native_prompt_sections(messages)[1][:32768]
 
     @staticmethod
     def _clear_pending_state(state: dict) -> None:
@@ -595,6 +597,16 @@ class GoalSupervisor:
                     "p.repeated_todo_replay_cycles "
                     "FROM cycles c LEFT JOIN cycle_progress p ON p.cycle_id=c.id "
                     "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
+                diag = db.execute(
+                    "SELECT d.visible_report_chars,d.report_truncated,d.scope_hash,c.at_utc,c.verdict "
+                    "FROM cycles c JOIN cycle_diagnostics d ON d.cycle_id=c.id "
+                    "WHERE c.session_id=? AND c.id=(SELECT MAX(id) FROM cycles WHERE session_id=?)",
+                    (session, session)).fetchone()
+            if diag and diag[1] and diag[2] == scope and diag[4] == "continue" and _recent_timestamp(diag[3]):
+                parts.append(f"[Goal supervisor: truncated judge evidence] The preceding judge saw a "
+                             f"{diag[0]}-character report prefix, not its full text. Place all decisive "
+                             "checks and criterion coverage first in a compact final report. Do not "
+                             "merely paste the same long document again or conceal unmet criteria.")
             if (row and row[0] == scope and row[2] == "continue"
                     and _recent_timestamp(row[3])):
                 if row[1] >= 3:
@@ -749,7 +761,8 @@ class GoalSupervisor:
             if version > 1:
                 raise sqlite3.DatabaseError("unsupported goal-supervisor schema version")
             required = {"cycles", "attempts", "evidence", "receipts", "contract_checks",
-                        "cycle_progress", "criterion_ref_state", "criterion_history", "verdict_audits"}
+                        "cycle_progress", "criterion_ref_state", "criterion_history", "verdict_audits",
+                        "cycle_diagnostics"}
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if version < 1 or not required.issubset(present):
                 db.execute("""
@@ -827,6 +840,7 @@ class GoalSupervisor:
                 )""")
                 init_history(db)
                 init_review(db)
+                init_diagnostics(db)
                 db.execute('PRAGMA user_version=1')
                 db.commit()
             return db
@@ -976,12 +990,14 @@ class GoalSupervisor:
                     db, cycle_id=cycle_id, session_id=session, scope_hash=scope_hash,
                     checks=checks or [],
                 )
+                truncated = record_diagnostics(db, cycle_id, progress_scope, state["pending_report"])
                 record_review(
                     db, cycle_id, verdict, checks or [], scope_hash,
                     reason_present, wait_target, repeated >= 3,
                     contract_flags=contract_quality_flags(state["pending_criteria"]) if scope_hash else (),
                     todo_stall=todo_repeated >= 3,
                     todo_replay=replay_repeated >= 2 and todo_repeated == 0,
+                    report_truncated=truncated,
                 )
                 if cycle_id % _PRUNE_EVERY == 0:
                     db.execute("DELETE FROM cycles WHERE id NOT IN "
@@ -992,5 +1008,6 @@ class GoalSupervisor:
                     db.execute("DELETE FROM cycle_progress WHERE cycle_id NOT IN (SELECT id FROM cycles)")
                     prune_history(db)
                     prune_review(db)
+                    prune_diagnostics(db)
         finally:
             db.close()
