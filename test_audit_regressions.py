@@ -22,3 +22,11 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(todo_snapshot({"todos":[item,item]}),"")
         self.assertEqual(todo_snapshot({"todos":[dict(item,status="surprise")]}),"")
         self.assertEqual(todo_snapshot({"todos":[dict(item,id="")]}),"")
+
+    def test_todo_snapshot_ignores_non_native_metadata_and_bounds_dict(self):
+        from progress import todo_snapshot
+        item = {"id":"x","content":"task","status":"completed"}
+        self.assertEqual(todo_snapshot({"todos":[item]}),todo_snapshot({"todos":[dict(item,debug=1)]}))
+        self.assertNotEqual(todo_snapshot({"todos":[item]}),todo_snapshot({"todos":[dict(item,parent="p")]}))
+        self.assertEqual(todo_snapshot({"todos":[dict(item,content="x"*70000)]}),"")
+        self.assertEqual(todo_snapshot({"todos":[dict(item,parent=[])]}),"")

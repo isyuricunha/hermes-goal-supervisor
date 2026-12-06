@@ -40,8 +40,21 @@ def todo_snapshot(result: Any) -> str:
     if len({item["id"] for item in todos}) != len(todos):
         return ""
     try:
-        return digest(todos)
-    except (TypeError, ValueError, RecursionError):
+        items = []
+        total = 0
+        for item in todos:
+            parent = item.get("parent")
+            if parent is not None and not isinstance(parent, str):
+                return ""
+            normalized = {k: item[k] for k in ("id", "content", "status")}
+            if parent is not None:
+                normalized["parent"] = parent
+            total += sum(len(v) for v in normalized.values())
+            if total > 65536:
+                return ""
+            items.append(normalized)
+        return digest(items)
+    except (TypeError, ValueError, RecursionError, UnicodeError):
         return ""
 
 
