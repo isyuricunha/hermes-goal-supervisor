@@ -2,6 +2,47 @@
 
 <!-- version list -->
 
+## v1.3.0 (2026-12-06)
+
+### Bug Fixes
+
+- Avoid duplicate retained judge report content in session state
+  ([`0640130`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/0640130eb7dd225a2023b08f6d93490ce0c43475))
+
+- Bound native state decoding and handle malformed rows
+  ([`00f525f`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/00f525f83b1e99748e8bd711aa571b075a992db9))
+
+- Initialize telemetry schema from persisted database version
+  ([`a769ac1`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/a769ac128368022d008b6abd3b3352e35e7b9e3e))
+
+- Reject auxiliary snapshots superseded by newer tool activity
+  ([`6d8fd96`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/6d8fd967c2776c4d522c0159b4db1281ad5815d3))
+
+- Resolve active goals without scanning all historical rows
+  ([`b18d1a4`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/b18d1a4f4e09cc64b8737e539dc47c11730ce626))
+
+### Documentation
+
+- Explain scoped audit hardening and session report controls
+  ([`a7118f4`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/a7118f43ad4aefb6702bc6891c8a9091106f7620))
+
+### Features
+
+- Expose TODO stagnation in verdict audit signals
+  ([`286af22`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/286af22bf1f43231c08afab50716c4f6795a2e2b))
+
+- Filter local goal reports by session and bounded history
+  ([`1371f93`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/1371f93482aa5fcbf1deb1720d92b296b2d7faae))
+
+### Testing
+
+- Close SQLite transaction fixtures deterministically
+  ([`2b48615`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/2b4861566bfe7cf372f401963f91744766bed99b))
+
+- Exercise native plugin storage and preserve authoritative state
+  ([`85a63fa`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/85a63fab3d98d51f694a21f49dfa9d0c8f4a64a0))
+
+
 ## v1.2.0 (2026-12-06)
 
 ### Bug Fixes
