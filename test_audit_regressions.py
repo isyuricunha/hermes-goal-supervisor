@@ -294,3 +294,13 @@ class AuditRegressions(unittest.TestCase):
             fixture.goal["last_reason"]="no reason provided";fixture.save()
             self.assertIsNone(fixture.advice())
         finally:fixture.doCleanups()
+
+    def test_duplicate_terminal_tool_event_does_not_inflate_counts(self):
+        from core import GoalSupervisor
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            for turn in ("t1","t1","t2"):
+                s.on_tool(session_id="s",turn_id=turn,tool_call_id="same",tool_name="terminal",status="ok")
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(2,))

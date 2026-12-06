@@ -36,6 +36,7 @@ except ImportError:  # Standalone offline tests import core.py directly.
 _VALID_VERDICTS = {"done", "continue", "blocked", "wait"}
 _MAX_SESSIONS = 512
 _MAX_TOOL_NAMES = 64
+_MAX_TOOL_EVENT_IDS = 256
 _MAX_CYCLES = 5000
 _MAX_ATTEMPTS = 3000
 _MAX_PENDING = 512
@@ -161,7 +162,7 @@ class GoalSupervisor:
                 # Bounded memory; evict oldest insertion, never a random active session.
                 self._sessions.pop(next(iter(self._sessions)))
             self._sessions[key] = {
-                "tool_calls": 0, "tool_failures": 0, "names": set(),
+                "tool_calls": 0, "tool_failures": 0, "names": set(), "tool_event_ids": set(),
                 "pending_goal": "", "pending_response": "",
                 "receipts": [], "references": [],
                 "pending_criteria": [], "pending_report": "", "pending_scope": "",
@@ -177,6 +178,13 @@ class GoalSupervisor:
             return
         with self._lock:
             state = self._state(key)
+            turn_id, call_id = kwargs.get("turn_id"), kwargs.get("tool_call_id")
+            if isinstance(turn_id, str) and turn_id and isinstance(call_id, str) and call_id:
+                event_id = (turn_id, call_id)
+                if event_id in state["tool_event_ids"]:
+                    return
+                if len(state["tool_event_ids"]) < _MAX_TOOL_EVENT_IDS:
+                    state["tool_event_ids"].add(event_id)
             state["tool_calls"] += 1
             name = kwargs.get("tool_name")
             if isinstance(name, str) and len(state["names"]) < _MAX_TOOL_NAMES:
@@ -404,7 +412,7 @@ class GoalSupervisor:
                 kwargs.get("api_duration"), native_gates, checks,
                 state["pending_scope"], reason_present, wait_target,
             )
-            state.update(tool_calls=0, tool_failures=0, names=set(), receipts=[],
+            state.update(tool_calls=0, tool_failures=0, names=set(), tool_event_ids=set(), receipts=[],
                          references=[], pending_goal="", pending_response="",
                          pending_criteria=[], pending_report="", pending_scope="",
                          todo_only=True, todo_state="", todo_changed=False, progress_scope="",
