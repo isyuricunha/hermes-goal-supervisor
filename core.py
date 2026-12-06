@@ -735,6 +735,7 @@ class GoalSupervisor:
     ) -> None:
         db = self._connect()
         try:
+            db.execute("BEGIN IMMEDIATE")
             previous = db.execute(
                 "SELECT c.goal_hash,c.response_hash,c.verdict,c.tool_calls,c.repeated_idle_cycles,"
                 "c.at_utc,p.scope_hash FROM cycles c LEFT JOIN cycle_progress p ON c.id=p.cycle_id "

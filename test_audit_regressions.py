@@ -247,3 +247,24 @@ class AuditRegressions(unittest.TestCase):
             self.assertIn("schema not initialized",output.getvalue())
             with closing(sqlite3.connect(path)) as db:
                 self.assertEqual(db.execute("select count(*) from sqlite_master").fetchone(),(0,))
+
+    def test_failed_cycle_write_rolls_back_parent_and_children(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        from unittest.mock import patch
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db"
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            def cycle():
+                s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input())
+                s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            cycle()
+            with patch("core.record_review",side_effect=RuntimeError("fixture failure")):
+                with self.assertRaises(RuntimeError):cycle()
+            with closing(sqlite3.connect(path)) as db:
+                for table in ("cycles","evidence","cycle_progress","verdict_audits"):
+                    self.assertEqual(db.execute("select count(*) from "+table).fetchone(),(1,))
+            cycle()
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(2,))
