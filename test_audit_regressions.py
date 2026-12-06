@@ -446,3 +446,16 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(_decode_native_state("["*2000+"0"+"]"*2000),{})
         self.assertEqual(_decode_native_state('{"goal":"'+"x"*1048576+'"}'),{})
         self.assertEqual(_decode_native_state('{"goal":"safe"}'),{"goal":"safe"})
+
+    def test_turnless_goal_resolution_survives_many_finished_historical_goals(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d);s=GoalSupervisor(lambda:sqlite3.connect(home/"events.db"),lambda:d)
+            with transaction(home/"state.db") as db:
+                try:db.execute("select json_valid('{}')").fetchone()
+                except sqlite3.OperationalError:self.skipTest("SQLite JSON1 unavailable")
+                db.execute("create table state_meta(key text primary key,value text)")
+                db.executemany("insert into state_meta values(?,?)",[(f"goal:{i}",'{"status":"done","goal":"old"}') for i in range(2010)])
+                db.execute("insert into state_meta values(?,?)",("goal:active",'{"status":"active","goal":"Ship the project"}'))
+            self.assertEqual(s._resolve_goal_session(judge_input()),(d,"active"))

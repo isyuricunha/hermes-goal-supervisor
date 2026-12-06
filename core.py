@@ -256,10 +256,19 @@ class GoalSupervisor:
         matches = []
         try:
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
-                rows = db.execute(
-                    "SELECT key,value FROM state_meta WHERE key LIKE 'goal:%' LIMIT 2001"
-                ).fetchall()
-            if len(rows) > 2000:
+                try:
+                    rows = db.execute(
+                        "SELECT key,CASE WHEN length(value)<=1048576 THEN value END "
+                        "FROM state_meta WHERE key LIKE 'goal:%' AND "
+                        "CASE WHEN json_valid(value) THEN json_extract(value,'$.status')='active' ELSE 0 END "
+                        "LIMIT 2001"
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = db.execute(
+                        "SELECT key,CASE WHEN length(value)<=1048576 THEN value END "
+                        "FROM state_meta WHERE key LIKE 'goal:%' LIMIT 2001"
+                    ).fetchall()
+            if len(rows) > 2000 or any(raw is None for _, raw in rows):
                 return None  # Cannot establish uniqueness in a truncated candidate set.
             for meta_key, raw in rows:
                 try:
