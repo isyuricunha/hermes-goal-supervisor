@@ -200,6 +200,8 @@ class GoalSupervisor:
                 outcome = "ok"
             elif normalized in {"error", "failed", "failure", "timeout", "timed_out"}:
                 outcome = "error"
+            elif normalized in {"blocked", "cancelled"}:
+                outcome = normalized
             else:
                 outcome = "unknown"
             if outcome == "error":
@@ -858,7 +860,7 @@ class GoalSupervisor:
                     (cycle_id, int(bool(reply_hash)),
                      sum(outcome == "ok" for _, outcome, _ in observed),
                      sum(outcome == "error" for _, outcome, _ in observed),
-                     sum(outcome == "unknown" for _, outcome, _ in observed),
+                     sum(outcome not in ("ok", "error") for _, outcome, _ in observed),
                      int(calls > len(observed)), len(gates),
                      sum(outcome == "passed" for _, outcome, _ in gates)),
                 )

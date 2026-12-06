@@ -72,6 +72,13 @@ def main() -> int:
                 print(f"  Agent report: {'present' if reported else 'missing'}; "
                       f"observed receipts: ok={ok} error={errors} unknown={unknown}"
                       + (" (bounded sample)" if capped else ""))
+                if receipt_available:
+                    lifecycle = dict(db.execute(
+                        "SELECT outcome,count(*) FROM receipts WHERE cycle_id=? AND source='tool_hook' "
+                        "AND outcome IN ('blocked','cancelled') GROUP BY outcome", (cycle_id,)))
+                    if lifecycle:
+                        print(f"  Non-executed/interrupted tools: blocked={lifecycle.get('blocked', 0)} "
+                              f"cancelled={lifecycle.get('cancelled', 0)} (included in unknown summary)")
                 if gate_total:
                     print(f"  Optional native gates: {gate_passed}/{gate_total} passed "
                           "(exit-code proof only, NOT goal completion)")

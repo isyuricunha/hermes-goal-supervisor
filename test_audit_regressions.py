@@ -371,3 +371,14 @@ class AuditRegressions(unittest.TestCase):
                 db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps(entry)))
             s._state((d,"s"))["pending_goal"]=_digest("goal")
             self.assertEqual(s._native_gate_evidence("s")[0][1],"unknown")
+
+    def test_blocked_and_cancelled_tool_events_remain_non_success(self):
+        from core import GoalSupervisor
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            for status in ("blocked","cancelled"):
+                s.on_tool(session_id="s",tool_name="terminal",status=status,result="docs/result.md")
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select tool_ok,tool_error,tool_unknown from evidence").fetchone(),(0,0,2))
+                self.assertEqual(db.execute("select outcome from receipts order by rowid").fetchall(),[("blocked",),("cancelled",)])
