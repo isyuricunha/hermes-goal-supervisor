@@ -210,3 +210,31 @@ class SessionDiagnosticsTests(unittest.TestCase):
                 for raw in ("private-child","secret task","secret review","unseen"):
                     self.assertNotIn(raw,dump)
         finally:fixture.doCleanups()
+
+    def test_native_wait_then_child_completion_keeps_cycle_time_snapshots(self):
+        from core import _native_active_delegation_batches
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            turn="dispatch"
+            fixture.s.on_turn_start(session_id="s",turn_id=turn,user_message=fixture.message())
+            fixture.s.on_subagent("start",parent_session_id="s",parent_turn_id=turn,child_session_id="child")
+            report="Waiting on reviewer"
+            fixture.s.on_turn_end(session_id="s",turn_id=turn,assistant_response=report)
+            messages=judge_input(fixture.goal["goal"],report)
+            for item in messages:
+                if item["role"]=="user":
+                    item["content"]=item["content"].replace("\n\nCurrent time:","\n\nActive delegations: the agent has 1 delegated subagent batch(es) still running; their results are delivered to it automatically when they finish.\n\nCurrent time:")
+            self.assertEqual(_native_active_delegation_batches(messages),1)
+            fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=messages)
+            fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"wait","wait_for_seconds":870}'}})
+            fixture.goal.update(last_verdict="wait",last_reason="Wait",last_turn_at=time.time(),turns_used=1);fixture.save()
+            fixture.s.on_subagent("stop",parent_session_id="s",parent_turn_id="other",child_session_id="child",child_status="completed",tool_call_history=[{"status":"ok"}])
+            turn="next"
+            fixture.s.on_turn_start(session_id="s",turn_id=turn,user_message=fixture.message())
+            report="Review delivered"
+            fixture.s.on_turn_end(session_id="s",turn_id=turn,assistant_response=report)
+            fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],report))
+            fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            with transaction(fixture.path) as db:
+                self.assertEqual(db.execute("select native_active_batches,completed,no_stop_observed,previous_wait from cycle_delegations order by cycle_id").fetchall(),[(1,0,1,0),(0,1,0,1)])
+        finally:fixture.doCleanups()

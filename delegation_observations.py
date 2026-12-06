@@ -20,6 +20,20 @@ CREATE TABLE IF NOT EXISTS goal_delegations (
     UNIQUE(session_id,child_hash)
 );
 CREATE INDEX IF NOT EXISTS goal_delegations_scope ON goal_delegations(session_id,scope_hash);
+CREATE TABLE IF NOT EXISTS cycle_delegations (
+    cycle_id INTEGER PRIMARY KEY,
+    native_active_batches INTEGER,
+    observed_starts INTEGER NOT NULL,
+    completed INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    interrupted INTEGER NOT NULL,
+    unknown INTEGER NOT NULL,
+    no_stop_observed INTEGER NOT NULL,
+    observed_child_tools INTEGER NOT NULL,
+    observed_child_ok INTEGER NOT NULL,
+    partial_child_traces INTEGER NOT NULL,
+    previous_wait INTEGER NOT NULL
+);
 """
 
 def child_hash(child_id):
@@ -69,3 +83,13 @@ def summary(db,session,scope):
         coalesce(sum(observed_ok),0),coalesce(sum(trace_partial),0)
         FROM goal_delegations WHERE session_id=? AND scope_hash=?""",
         (session,scope)).fetchone()
+
+def record(db,cycle_id,session,scope,active_batches,previous_wait):
+    counts=summary(db,session,scope)
+    if counts is None:
+        return
+    db.execute("INSERT INTO cycle_delegations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+               (cycle_id,active_batches,*counts,int(previous_wait)))
+
+def prune(db):
+    db.execute("DELETE FROM cycle_delegations WHERE cycle_id NOT IN (SELECT id FROM cycles)")

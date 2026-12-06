@@ -23,7 +23,7 @@ try:
     from .contract_evidence import contract_fields, evaluate, tool_reference_observation
     from .progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from .judge_payload import parse_object
-    from .delegation_observations import initialize as init_delegations, start as start_delegation, stop as stop_delegation
+    from .delegation_observations import initialize as init_delegations, start as start_delegation, stop as stop_delegation, record as record_delegations, prune as prune_delegations
     from .diagnostics import TurnObservation, initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
     from .contract_quality import contract_quality_flags
     from .history import initialize as init_history, record as record_history, prune as prune_history
@@ -32,7 +32,7 @@ except ImportError:  # Standalone offline tests import core.py directly.
     from contract_evidence import contract_fields, evaluate, tool_reference_observation
     from progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from judge_payload import parse_object
-    from delegation_observations import initialize as init_delegations, start as start_delegation, stop as stop_delegation
+    from delegation_observations import initialize as init_delegations, start as start_delegation, stop as stop_delegation, record as record_delegations, prune as prune_delegations
     from diagnostics import TurnObservation, initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
     from contract_quality import contract_quality_flags
     from history import initialize as init_history, record as record_history, prune as prune_history
@@ -148,6 +148,25 @@ def _native_prompt_sections(messages: Any) -> tuple[str, str]:
     return goal, report
 
 
+def _native_active_delegation_batches(messages: Any) -> int | None:
+    if not isinstance(messages,list):
+        return None
+    user_text = next((_message_text(m) for m in reversed(messages)
+                     if _as_dict(m).get("role") == "user"),"")
+    goal,report = _native_prompt_sections(messages)
+    if not goal or not report:
+        return None
+    # The native template puts this exact block immediately before Current time.
+    end = user_text.rfind("\n\nCurrent time:")
+    if end < 0:
+        return None
+    pattern = (r"\n\nActive delegations: the agent has ([0-9]{1,6}) delegated "
+               r"subagent batch\(es\) still running; their results are delivered "
+               r"to it automatically when they finish\.$")
+    match = re.search(pattern,user_text[:end])
+    return int(match.group(1)) if match else 0
+
+
 def _request_fingerprints(messages: Any) -> tuple[str, str]:
     """Hash the full rendered goal and agent report; store neither in the DB."""
     goal, report = _native_prompt_sections(messages)
@@ -188,6 +207,7 @@ class PendingJudge:
     observed_at: float
     turn_id: str
     activity_epoch: int
+    delegation_batches: int | None
 
 
 class GoalSupervisor:
@@ -222,7 +242,7 @@ class GoalSupervisor:
                 "todo_only": True, "todo_state": "", "todo_changed": False,
                 "todo_calls": 0, "todo_unknown": False,
                 "progress_scope": "", "active_turn_id": "", "activity_epoch": 0,
-                "observation": TurnObservation(),
+                "observation": TurnObservation(), "pending_delegation_batches": None,
             }
         return self._sessions[key]
 
@@ -383,7 +403,8 @@ class GoalSupervisor:
     @staticmethod
     def _clear_pending_state(state: dict) -> None:
         state.update(pending_goal="", pending_response="", pending_criteria=[],
-                     pending_report="", pending_scope="", progress_scope="")
+                     pending_report="", pending_scope="", progress_scope="",
+                     pending_delegation_batches=None)
 
     def before_auxiliary(self, **kwargs) -> None:
         if kwargs.get("aux_task") != "goal_judge":
@@ -402,6 +423,7 @@ class GoalSupervisor:
             state["pending_criteria"] = criteria
             state["pending_scope"] = scope
             state["pending_report"] = self._judge_report(messages)
+            state["pending_delegation_batches"] = _native_active_delegation_batches(messages)
             active = self._native_active_goal(key[1])
             native_goal = active.get("goal")
             state["progress_scope"] = ""
@@ -433,6 +455,7 @@ class GoalSupervisor:
                         state["pending_scope"], state["progress_scope"],
                         kwargs.get("retry_count"), kwargs.get("started_at"), now,
                         state["active_turn_id"], state["activity_epoch"],
+                        state["pending_delegation_batches"],
                     )
                 self._clear_pending_state(state)
 
@@ -476,6 +499,7 @@ class GoalSupervisor:
                 state["pending_report"] = pending.report
                 state["pending_scope"] = pending.contract_scope
                 state["progress_scope"] = pending.progress_scope
+                state["pending_delegation_batches"] = pending.delegation_batches
             response = kwargs.get("response")
             error = kwargs.get("error")
             if error is not None:
@@ -519,7 +543,8 @@ class GoalSupervisor:
                              references=[], pending_goal="", pending_response="",
                              pending_criteria=[], pending_report="", pending_scope="",
                              todo_only=True, todo_state="", todo_changed=False, progress_scope="",
-                             todo_calls=0, todo_unknown=False, observation=TurnObservation())
+                             todo_calls=0, todo_unknown=False, observation=TurnObservation(),
+                             pending_delegation_batches=None)
 
     def _contract_quality_advice(self, key: tuple[str, str]) -> dict | None:
         """Advise once per active contract scope; do not mutate goal state."""
@@ -883,7 +908,7 @@ class GoalSupervisor:
                 raise sqlite3.DatabaseError("unsupported goal-supervisor schema version")
             required = {"cycles", "attempts", "evidence", "receipts", "contract_checks",
                         "cycle_progress", "criterion_ref_state", "criterion_history", "verdict_audits",
-                        "cycle_diagnostics", "cycle_api_usage", "goal_delegations"}
+                        "cycle_diagnostics", "cycle_api_usage", "goal_delegations", "cycle_delegations"}
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             diagnostics_columns = {row[1] for row in db.execute("PRAGMA table_info(cycle_diagnostics)")}
             if (version < 1 or not required.issubset(present)
@@ -1130,6 +1155,11 @@ class GoalSupervisor:
                     db, cycle_id, progress_scope, state["pending_report"], state["observation"],
                     calls, verdict, bool(previous and _recent_timestamp(previous[5])),
                 )
+                record_delegations(
+                    db, cycle_id, session, progress_scope, state["pending_delegation_batches"],
+                    bool(previous and previous[2] == "wait" and previous[6] == progress_scope
+                         and budget_contiguous and _recent_timestamp(previous[5])),
+                )
                 record_review(
                     db, cycle_id, verdict, checks or [], scope_hash,
                     reason_present, wait_target, repeated >= 3,
@@ -1151,5 +1181,6 @@ class GoalSupervisor:
                     prune_history(db)
                     prune_review(db)
                     prune_diagnostics(db)
+                    prune_delegations(db)
         finally:
             db.close()
