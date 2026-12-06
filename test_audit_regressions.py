@@ -500,3 +500,18 @@ class AuditRegressions(unittest.TestCase):
             s=GoalSupervisor(lambda:sqlite3.connect(home/"events.db"),lambda:d)
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
             self.assertEqual(native.read_bytes(),before)
+
+    def test_malformed_historical_timestamp_cannot_drop_new_cycle(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            def cycle():
+                s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input())
+                s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            s.on_tool(session_id="s",tool_name="terminal",status="ok");cycle();cycle()
+            with transaction(path) as db:db.execute("update cycles set at_utc='corrupt' where id=(select max(id) from cycles)")
+            cycle()
+            with transaction(path) as db:
+                self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(3,))
+                self.assertEqual(db.execute("select repeated_idle_cycles from cycles order by id desc limit 1").fetchone(),(1,))

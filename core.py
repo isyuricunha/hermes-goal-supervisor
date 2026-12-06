@@ -63,6 +63,16 @@ def _decode_native_state(raw: Any) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _recent_timestamp(value: Any, seconds: int = 900) -> bool:
+    try:
+        timestamp = datetime.fromisoformat(value)
+        if timestamp.tzinfo is None:
+            return False
+        return 0 <= (datetime.now(timezone.utc) - timestamp).total_seconds() <= seconds
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _as_dict(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
 
@@ -554,7 +564,7 @@ class GoalSupervisor:
                     "FROM cycles c LEFT JOIN cycle_progress p ON p.cycle_id=c.id "
                     "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
             if (row and row[0] == scope and row[2] == "continue"
-                    and 0 <= (datetime.now(timezone.utc) - datetime.fromisoformat(row[3])).total_seconds() <= 900):
+                    and _recent_timestamp(row[3])):
                 if row[1] >= 3:
                     parts.append("[Goal supervisor: possible stagnation] Three or more CONTINUE cycles "
                                  "observed the same TODO state and no other observed tool activity. "
@@ -610,9 +620,7 @@ class GoalSupervisor:
                 ).fetchone()
             if not cycle or cycle[3] != "continue" or not cycle[4] or not cycle[2]:
                 return None
-            from datetime import datetime
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(cycle[1])).total_seconds()
-            if not 0 <= age <= 900:
+            if not _recent_timestamp(cycle[1]):
                 return None
             native_path = Path(profile) / "state.db"
             with closing(sqlite3.connect(native_path.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
@@ -846,7 +854,7 @@ class GoalSupervisor:
                 if (previous and previous[0] == goal_hash and previous[1] == reply_hash
                         and previous[2] == "continue" and previous[3] == 0
                         and (previous[6] or "") == state["progress_scope"]
-                        and 0 <= (datetime.now(timezone.utc) - datetime.fromisoformat(previous[5])).total_seconds() <= 900):
+                        and _recent_timestamp(previous[5])):
                     repeated = previous[4] + 1
             # Separate TODO-only stagnation from the legacy exact idle detector.
             # Require a matching full active goal, stable snapshots throughout each
@@ -872,7 +880,7 @@ class GoalSupervisor:
                     "FROM cycles c LEFT JOIN cycle_progress p ON c.id=p.cycle_id "
                     "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
                 same = (prior and prior[:2] == (progress_scope, todo_hash) and prior[3] == "continue"
-                        and 0 <= (datetime.now(timezone.utc) - datetime.fromisoformat(prior[4])).total_seconds() <= 900)
+                        and _recent_timestamp(prior[4]))
                 if state["todo_only"]:
                     todo_repeated = (prior[2] if same else 0) + 1
                 if state["todo_calls"] >= 5:
