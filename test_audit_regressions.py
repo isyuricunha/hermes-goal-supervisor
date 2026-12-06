@@ -349,3 +349,13 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(len(scope_hash({"goal":"\ud800"})),64)
         self.assertNotEqual(scope_hash({"goal":"\ud800"}),scope_hash({"goal":"\ud801"}))
         self.assertEqual(len(todo_snapshot({"todos":[{"id":"x","content":"\ud800","status":"pending"}]})),64)
+
+    def test_structured_reference_sampling_ignores_arbitrary_objects(self):
+        from contract_evidence import tool_reference_hashes,anchors
+        class Bad:
+            def __str__(self):raise AssertionError("Must not call arbitrary str")
+        args={"path":r"docs\Result.md","payload":Bad(),"oversized":"x"*1000000}
+        a,b=tool_reference_hashes(args,{"path":r"docs\Result.md"})
+        self.assertTrue(a & b)
+        self.assertEqual(a & b,anchors(r"docs\Result.md"))
+        self.assertEqual(tool_reference_hashes(Bad(),Bad()),(set(),set()))

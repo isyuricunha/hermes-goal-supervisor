@@ -7,7 +7,6 @@ All persistent identifiers are SHA-256 digests, never raw source text.
 
 from __future__ import annotations
 
-import json
 import re
 from hashlib import sha256
 from typing import Any
@@ -48,20 +47,40 @@ def anchors(text: Any) -> set[str]:
     return found
 
 
+def _bounded_text(value: Any, limit: int) -> str:
+    """Collect bounded primitive strings without serializing an entire payload."""
+    pieces: list[str] = []
+    budget = limit
+    nodes = 512
+
+    def visit(item, depth=0):
+        nonlocal budget, nodes
+        if budget <= 0 or nodes <= 0 or depth > 16:
+            return
+        nodes -= 1
+        if isinstance(item, str):
+            piece = item[:budget]
+            pieces.append(piece)
+            budget -= len(piece) + 1
+        elif isinstance(item, dict):
+            for key, child in item.items():
+                if budget <= 0 or nodes <= 0:
+                    break
+                visit(key, depth + 1)
+                visit(child, depth + 1)
+        elif isinstance(item, (list, tuple)):
+            for child in item:
+                if budget <= 0 or nodes <= 0:
+                    break
+                visit(child, depth + 1)
+
+    visit(value)
+    return "\n".join(pieces)[:limit]
+
+
 def tool_reference_hashes(args: Any, result: Any) -> tuple[set[str], set[str]]:
     """Inspect bounded transient inputs; return only opaque hashes."""
-    try:
-        raw_args = json.dumps(args, ensure_ascii=False, default=str)[:16384]
-    except (TypeError, ValueError, RecursionError, UnicodeError):
-        raw_args = ""
-    if isinstance(result, str):
-        raw_result = result[:32768]
-    else:
-        try:
-            raw_result = json.dumps(result, ensure_ascii=False, default=str)[:32768]
-        except (TypeError, ValueError, RecursionError, UnicodeError):
-            raw_result = ""
-    return anchors(raw_args), anchors(raw_result)
+    return anchors(_bounded_text(args, 16384)), anchors(_bounded_text(result, 32768))
 
 
 def contract_fields(native_state: dict) -> list[tuple[str, int, str]]:
