@@ -2,6 +2,41 @@
 
 <!-- version list -->
 
+## v1.1.2 (2026-12-06)
+
+### Bug Fixes
+
+- Clear stale goal fingerprints on unrecognized judge prompts
+  ([`27bcb55`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/27bcb55d25790634f933b700fe77f57a708f460b))
+
+- Invalidate evidence when native contract changes mid-judge
+  ([`c158ca5`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/c158ca5c0b25912a82a549baba7033fe3aee13db))
+
+- Isolate auxiliary correlation by Hermes profile
+  ([`cd76775`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/cd767756c55384bd17d3a2db373c176d29053fd5))
+
+- Measure evidence freshness within its goal scope
+  ([`f7e4cc9`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/f7e4cc9482c5f139a800f6d0af0e47a6f0339b4f))
+
+- Reject ambiguous and unmatched auxiliary replies
+  ([`d385276`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/d38527626c3cda7da94a96fbf8716c4266155391))
+
+- Report a consistent snapshot before schema initialization
+  ([`6069a1b`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/6069a1b0ad71d3a9f640220f17eab2f7ced6b938))
+
+- Reset idle streaks across stale cycles and changed scope
+  ([`ffec74c`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/ffec74cce72f1b578381c59bbafe62a168bf252f))
+
+- Safely open and close read-only report databases
+  ([`6ae0896`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/6ae0896c5e829aff38db6b0106de8d4b309482d8))
+
+- Serialize cycle read-modify-write in one SQLite transaction
+  ([`d573f0a`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/d573f0ab926ba532a22282bc2245587cea2a3270))
+
+- Skip unconsumed auxiliary stream observations
+  ([`8b59e67`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/8b59e675868ebb7a316e23ef8e76d8eed9cb4b46))
+
+
 ## v1.1.1 (2026-12-06)
 
 ### Bug Fixes
