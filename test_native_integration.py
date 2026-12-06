@@ -39,12 +39,13 @@ from hermes_cli.goals import (
 from tools.todo_tool import TodoStore, todo_tool
 from core import GoalSupervisor
 from progress import todo_snapshot
+from plugins.plugin_storage import plugin_db
 
 home = Path(os.environ["HERMES_HOME"])
 dbpath = home / "plugin-data" / "goal-supervisor" / "data.db"
 dbpath.parent.mkdir(parents=True)
 session = "goal-supervisor-probe"
-supervisor = GoalSupervisor(lambda: sqlite3.connect(dbpath), lambda: str(home))
+supervisor = GoalSupervisor(lambda: plugin_db("goal-supervisor"), lambda: str(home))
 manager = GoalManager(session)
 manager.set("Verify routes", contract=GoalContract(verification="Show GET and build output"))
 store = TodoStore()

@@ -488,3 +488,15 @@ class AuditRegressions(unittest.TestCase):
             self.assertEqual(out.getvalue().count("session=a "),2)
             self.assertNotIn("session=b ",out.getvalue())
             with redirect_stderr(StringIO()),self.assertRaises(SystemExit):main([str(path),"--limit","101"])
+
+    def test_schema_initialization_never_writes_native_state_database(self):
+        from core import GoalSupervisor
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d);native=home/"state.db"
+            with transaction(native) as db:
+                db.execute("create table state_meta(key text primary key,value text)")
+                db.execute("insert into state_meta values('goal:s','{}')")
+            before=native.read_bytes()
+            s=GoalSupervisor(lambda:sqlite3.connect(home/"events.db"),lambda:d)
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            self.assertEqual(native.read_bytes(),before)
