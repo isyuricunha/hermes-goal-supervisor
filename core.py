@@ -224,9 +224,8 @@ class GoalSupervisor:
         """
         if not isinstance(messages, list):
             return None
-        user_text = next((_message_text(m) for m in reversed(messages)
-                          if _as_dict(m).get("role") == "user"), "")
-        if not user_text.startswith("Goal:\n"):
+        rendered_goal, _ = _native_prompt_sections(messages)
+        if not rendered_goal:
             return None
         home = Path(self._profile_factory())
         path = home / "state.db"
@@ -234,8 +233,10 @@ class GoalSupervisor:
         try:
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
                 rows = db.execute(
-                    "SELECT key,value FROM state_meta WHERE key LIKE 'goal:%' LIMIT 2000"
+                    "SELECT key,value FROM state_meta WHERE key LIKE 'goal:%' LIMIT 2001"
                 ).fetchall()
+            if len(rows) > 2000:
+                return None  # Cannot establish uniqueness in a truncated candidate set.
             for meta_key, raw in rows:
                 try:
                     entry = json.loads(raw)
@@ -247,7 +248,7 @@ class GoalSupervisor:
                 if not isinstance(goal, str) or not goal:
                     continue
                 rendered = goal if len(goal) <= 2000 else goal[:2000] + "… [truncated]"
-                if user_text.startswith("Goal:\n" + rendered + "\n\n"):
+                if rendered_goal == rendered:
                     matches.append(meta_key[len("goal:"):])
                     if len(matches) > 1:
                         return None

@@ -85,3 +85,15 @@ class AuditRegressions(unittest.TestCase):
             entry["created_at"]=2
             with sqlite3.connect(home/"state.db") as db: db.execute("update state_meta set value=?",(json.dumps(entry),))
             self.assertNotEqual(old,s._contract_bundle("s",_digest("goal"))[1])
+
+    def test_turnless_resolution_exact_goal_not_shorter_prefix(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d)
+            s=GoalSupervisor(lambda:sqlite3.connect(home/"plugin.db"),lambda:d)
+            with sqlite3.connect(home/"state.db") as db:
+                db.execute("create table state_meta(key text primary key,value text)")
+                for k,g in (("short","Ship"),("long","Ship\n\nVerify everything")):
+                    db.execute("insert into state_meta values(?,?)",("goal:"+k,json.dumps({"status":"active","goal":g})))
+            self.assertEqual(s._resolve_goal_session(judge_input("Ship\n\nVerify everything")),(d,"long"))
