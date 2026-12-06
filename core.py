@@ -143,7 +143,7 @@ class GoalSupervisor:
         self._profile_factory = profile_factory
         self._lock = threading.RLock()
         self._sessions: dict[tuple[str, str], dict] = {}
-        self._pending: dict[str, tuple] = {}
+        self._pending: dict[tuple[str, str], tuple | None] = {}
         self._initialized: set[str] = set()
         self._nudged_cycles: dict[tuple[str, str], tuple[int, float]] = {}
         self._contract_warned: dict[tuple[str, str], str] = {}
@@ -330,17 +330,18 @@ class GoalSupervisor:
             # The pre/post auxiliary hooks share an API request id even when the
             # post-turn judge has no parent turn identity.
             if isinstance(request_id, str) and request_id:
-                if len(self._pending) >= _MAX_PENDING:
+                request_key = (key[0], request_id)
+                if request_key not in self._pending and len(self._pending) >= _MAX_PENDING:
                     self._pending.pop(next(iter(self._pending)))
-                existing = self._pending.get(request_id)
+                existing = self._pending.get(request_key)
                 # A request id must not bridge two different sessions. An
                 # ambiguous id is deliberately unresolvable for turnless posts.
-                if request_id in self._pending and (
+                if request_key in self._pending and (
                     existing is None or existing[0] != key
                 ):
-                    self._pending[request_id] = None
+                    self._pending[request_key] = None
                 else:
-                    self._pending[request_id] = (
+                    self._pending[request_key] = (
                         key, goal_hash, response_hash,
                         list(state["pending_criteria"]), state["pending_report"],
                         state["pending_scope"], state["progress_scope"],
@@ -352,9 +353,10 @@ class GoalSupervisor:
         request_id = kwargs.get("api_request_id")
         with self._lock:
             if isinstance(request_id, str) and request_id:
-                if request_id not in self._pending:
+                request_key = (str(self._profile_factory()), request_id)
+                if request_key not in self._pending:
                     return  # Missing, expired or previously consumed request.
-                pending = self._pending.pop(request_id)
+                pending = self._pending.pop(request_key)
                 if pending is None:
                     return  # Explicit session identity cannot resolve an ambiguous request.
             else:

@@ -116,3 +116,21 @@ class AuditRegressions(unittest.TestCase):
             s.after_auxiliary(**post)
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(1,))
+
+    def test_same_request_id_isolated_by_profile(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            profiles=[Path(d)/"a",Path(d)/"b"]
+            for p in profiles:p.mkdir()
+            current=[profiles[0]]
+            s=GoalSupervisor(lambda:sqlite3.connect(current[0]/"events.db"),lambda:str(current[0]))
+            for profile in profiles:
+                current[0]=profile
+                s.before_auxiliary(aux_task="goal_judge",session_id="same",api_request_id="same",request_messages=judge_input())
+            for profile in reversed(profiles):
+                current[0]=profile
+                s.after_auxiliary(aux_task="goal_judge",api_request_id="same",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            for profile in profiles:
+                with sqlite3.connect(profile/"events.db") as db:
+                    self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(1,))
