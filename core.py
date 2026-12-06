@@ -463,8 +463,10 @@ class GoalSupervisor:
             return ""
         if entry.get("last_verdict") != "continue":
             return ""
+        if entry.get("consecutive_parse_failures") or entry.get("consecutive_transport_failures"):
+            return ""
         reason = entry.get("last_reason")
-        if not isinstance(reason, str) or not reason.strip():
+        if not isinstance(reason, str) or not reason.strip() or reason.strip() == "no reason provided":
             return ""
         try:
             age = time.time() - float(entry.get("last_turn_at", 0))

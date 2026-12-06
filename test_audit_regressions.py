@@ -281,3 +281,16 @@ class AuditRegressions(unittest.TestCase):
             self.assertIn("Three identical",result)
             self.assertIsNone(fixture.advice())
         finally:fixture.doCleanups()
+
+    def test_operational_judge_errors_are_not_replayed_as_rejections(self):
+        from test_progress import ProgressTests
+        fixture=ProgressTests();fixture.setUp()
+        try:
+            fixture.cycle()
+            for field in ("consecutive_parse_failures","consecutive_transport_failures"):
+                fixture.goal[field]=1;fixture.save()
+                self.assertIsNone(fixture.advice())
+                fixture.goal[field]=0;fixture.save()
+            fixture.goal["last_reason"]="no reason provided";fixture.save()
+            self.assertIsNone(fixture.advice())
+        finally:fixture.doCleanups()
