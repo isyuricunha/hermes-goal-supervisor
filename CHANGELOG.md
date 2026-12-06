@@ -2,6 +2,57 @@
 
 <!-- version list -->
 
+## v1.4.0 (2026-12-06)
+
+### Bug Fixes
+
+- Keep quoted timestamps inside judge response evidence
+  ([`a89be67`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/a89be67af52a5c47c54492e88729c7df54b1d417))
+
+- Reset legacy stagnation streaks on native goal resume
+  ([`4728055`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/47280556a26c6803ec8b935e20a2746ea8e854dd))
+
+- Separate observed budget identity from verified final-response coverage
+  ([`8390e12`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/8390e123f18e9f1f43f2f2fc1285ebccf418305e))
+
+- Teach completion evidence to fit the native judge window
+  ([`edee928`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/edee92888067cbdd7ac5a3be1bc3355e717abeec))
+
+- Warn before the first completion report and disclose clipped evidence samples
+  ([`0eb5aee`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/0eb5aee89d4da4cf4fe476437530e7dc02e6748c))
+
+### Features
+
+- Correlate asynchronous delegated child lifecycle with original goal scope
+  ([`f425c3e`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/f425c3e7d49c1e481b386b7d656d3d0581c587e2))
+
+- Detect rejected turns without new tool activity despite paraphrasing
+  ([`9f75f99`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/9f75f9942e70d4a694cba40097beda7c9c36c5cc))
+
+- Detect repeated exact observations across different tools
+  ([`bdb0f2c`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/bdb0f2cbd4a37f726a12278a56cb36e37b3af688))
+
+- Diagnose repeated native delegation input and browser errors
+  ([`c08be3a`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/c08be3a2f14b48e5993090a57bc641871a36c3e4))
+
+- Expose scoped session diagnostic coverage in local reports
+  ([`17ee72e`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/17ee72e8e3eac6b078b6a6c417e0e0642aff76d4))
+
+- Observe goal-turn API usage and provider failures independently
+  ([`ca59264`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/ca59264a5562320659aa7f084755ef2598e5ff48))
+
+- Preserve cycle-time delegation and wait observations
+  ([`5798f5e`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/5798f5e4d6747e65323b612aad64e0ba505c0e40))
+
+- Record and explain native judge evidence truncation
+  ([`14210d2`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/14210d2995c2a20451d0bffd58d4b75b8ac157b2))
+
+### Testing
+
+- Exercise actual native judge truncation and rejected-turn feedback
+  ([`6ab1f32`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/6ab1f32f828062adaaa7b057dec314358c913757))
+
+
 ## v1.3.1 (2026-12-06)
 
 ### Bug Fixes
