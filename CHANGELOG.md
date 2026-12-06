@@ -2,6 +2,43 @@
 
 <!-- version list -->
 
+## v1.2.0 (2026-12-06)
+
+### Bug Fixes
+
+- Bound reference extraction before traversing tool payloads
+  ([`3151e4a`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/3151e4a1a4a2e22d8fbd4c8704873a8d0045d878))
+
+- Combine judge rejection feedback with idle stagnation advice
+  ([`028d497`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/028d497562bc3ca3a15104cac0e2971a88f2cdce))
+
+- Correlate retries with physical auxiliary attempt identity
+  ([`444df53`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/444df532cd5875801648ee3936bd081a7af09f4c))
+
+- Deduplicate native terminal tool hook identities
+  ([`a5e3d9e`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/a5e3d9e986cf7d2faa1eb9caabaa4f470af4766b))
+
+- Exclude judge transport and parse errors from feedback
+  ([`adf9579`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/adf9579f57bce359df37cea6b19ad790bd529bf2))
+
+- Expire abandoned auxiliary request snapshots
+  ([`9614990`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/9614990c093070ce5c4c254b011a7d249be8359e))
+
+- Hash malformed Unicode state without raising
+  ([`08f22af`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/08f22af6be12da9c406a2c1e53f7581e8c794228))
+
+- Isolate observed tool activity at native main-turn boundaries
+  ([`823f61a`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/823f61a1d3add86e77628b2be558a0f166c22475))
+
+- Reject boolean native gate exit codes as proof
+  ([`761bfcb`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/761bfcb75400699749cfff998ac96d5be278f9ff))
+
+### Features
+
+- Distinguish blocked and cancelled tool observations
+  ([`32f7d70`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/32f7d70b10106b4bd4ecbd9c08a1ae97f210277e))
+
+
 ## v1.1.2 (2026-12-06)
 
 ### Bug Fixes

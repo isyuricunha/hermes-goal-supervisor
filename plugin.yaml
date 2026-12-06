@@ -1,5 +1,5 @@
 name: goal-supervisor
-version: 1.1.2
+version: 1.2.0
 description: "Read-only goal telemetry, evidence correlation, contract-risk advisories, native judge feedback and cross-turn stagnation detection. No model calls or decision overrides."
 provides_hooks:
   - post_tool_call
