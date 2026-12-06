@@ -343,3 +343,9 @@ class AuditRegressions(unittest.TestCase):
                 s.after_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",response={"assistant_message":{"content":'{"verdict":"done"}'}})
             self.assertFalse(path.exists())
             self.assertEqual(s._pending,{})
+
+    def test_scope_digest_handles_unpaired_surrogate_without_persisting_it(self):
+        from progress import scope_hash,todo_snapshot
+        self.assertEqual(len(scope_hash({"goal":"\ud800"})),64)
+        self.assertNotEqual(scope_hash({"goal":"\ud800"}),scope_hash({"goal":"\ud801"}))
+        self.assertEqual(len(todo_snapshot({"todos":[{"id":"x","content":"\ud800","status":"pending"}]})),64)

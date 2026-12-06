@@ -9,7 +9,7 @@ from typing import Any
 
 def digest(value: Any) -> str:
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                             separators=(",", ":")).encode("utf-8")).hexdigest()
+                             separators=(",", ":")).encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def todo_snapshot(result: Any) -> str:
