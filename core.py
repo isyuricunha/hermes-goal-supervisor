@@ -8,6 +8,7 @@ Persist only counters, model names, opaque digests and judge verdicts.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from contextlib import closing
@@ -169,6 +170,22 @@ def _response_content(response: Any) -> str:
     return _message_text(message)
 
 
+@dataclass(frozen=True)
+class PendingJudge:
+    key: tuple[str, str]
+    goal_hash: str
+    response_hash: str
+    criteria: tuple
+    report: str
+    contract_scope: str
+    progress_scope: str
+    retry_count: Any
+    started_at: Any
+    observed_at: float
+    turn_id: str
+    activity_epoch: int
+
+
 class GoalSupervisor:
     """One observer per plugin load; counters are isolated by Hermes home + session."""
 
@@ -177,7 +194,7 @@ class GoalSupervisor:
         self._profile_factory = profile_factory
         self._lock = threading.RLock()
         self._sessions: dict[tuple[str, str], dict] = {}
-        self._pending: dict[tuple[str, str], tuple | None] = {}
+        self._pending: dict[tuple[str, str], PendingJudge | None] = {}
         self._nudged_cycles: dict[tuple[str, str], tuple[int, float]] = {}
         self._contract_warned: dict[tuple[str, str], str] = {}
         self._feedback_seen: dict[tuple[str, str], tuple] = {}
@@ -391,7 +408,7 @@ class GoalSupervisor:
                 request_key = (key[0], request_id)
                 now = time.monotonic()
                 for expired in [k for k, value in self._pending.items()
-                                if value is not None and now - value[9] > _PENDING_TTL_SECONDS]:
+                                if value is not None and now - value.observed_at > _PENDING_TTL_SECONDS]:
                     self._pending.pop(expired, None)
                 if request_key not in self._pending and len(self._pending) >= _MAX_PENDING:
                     self._pending.pop(next(iter(self._pending)))
@@ -399,13 +416,13 @@ class GoalSupervisor:
                 # A request id must not bridge two different sessions. An
                 # ambiguous id is deliberately unresolvable for turnless posts.
                 if request_key in self._pending and (
-                    existing is None or existing[0] != key
+                    existing is None or existing.key != key
                 ):
                     self._pending[request_key] = None
                 else:
-                    self._pending[request_key] = (
+                    self._pending[request_key] = PendingJudge(
                         key, goal_hash, response_hash,
-                        list(state["pending_criteria"]), state["pending_report"],
+                        tuple(state["pending_criteria"]), state["pending_report"],
                         state["pending_scope"], state["progress_scope"],
                         kwargs.get("retry_count"), kwargs.get("started_at"), now,
                         state["active_turn_id"], state["activity_epoch"],
@@ -425,32 +442,33 @@ class GoalSupervisor:
                 if pending is None:
                     self._pending.pop(request_key)
                     return  # Explicit session identity cannot resolve an ambiguous request.
-                if time.monotonic() - pending[9] > _PENDING_TTL_SECONDS:
+                if time.monotonic() - pending.observed_at > _PENDING_TTL_SECONDS:
                     self._pending.pop(request_key)
                     return
-                for index, field in ((7, "retry_count"), (8, "started_at")):
-                    if pending[index] is not None and kwargs.get(field) is not None and pending[index] != kwargs[field]:
+                for field in ("retry_count", "started_at"):
+                    expected = getattr(pending, field)
+                    if expected is not None and kwargs.get(field) is not None and expected != kwargs[field]:
                         return  # Late reply for a different physical attempt.
                 self._pending.pop(request_key)
             else:
                 pending = None
             explicit_key = self._key(kwargs)
-            if pending and explicit_key and pending[0] != explicit_key:
+            if pending and explicit_key and pending.key != explicit_key:
                 return  # Never merge a request from another explicit session.
-            key = explicit_key or (pending[0] if pending else None)
+            key = explicit_key or (pending.key if pending else None)
             if key is None:
                 return
             state = self._state(key)
             if pending:
-                if (state["active_turn_id"] != pending[10]
-                        or state["activity_epoch"] != pending[11]):
+                if (state["active_turn_id"] != pending.turn_id
+                        or state["activity_epoch"] != pending.activity_epoch):
                     return  # A newer turn or tool observation superseded this snapshot.
-                state["pending_goal"] = pending[1]
-                state["pending_response"] = pending[2]
-                state["pending_criteria"] = pending[3]
-                state["pending_report"] = pending[4]
-                state["pending_scope"] = pending[5]
-                state["progress_scope"] = pending[6]
+                state["pending_goal"] = pending.goal_hash
+                state["pending_response"] = pending.response_hash
+                state["pending_criteria"] = list(pending.criteria)
+                state["pending_report"] = pending.report
+                state["pending_scope"] = pending.contract_scope
+                state["progress_scope"] = pending.progress_scope
             response = kwargs.get("response")
             error = kwargs.get("error")
             if error is not None:

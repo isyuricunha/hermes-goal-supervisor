@@ -589,3 +589,16 @@ class AuditRegressions(unittest.TestCase):
             with redirect_stdout(output):self.assertEqual(main([str(path)]),0)
             self.assertIn("audit_metadata_unavailable",output.getvalue())
             self.assertNotIn("raw private content",output.getvalue())
+
+    def test_pending_request_snapshot_is_immutable_and_named(self):
+        from core import GoalSupervisor,PendingJudge
+        from test_core import judge_input
+        from dataclasses import FrozenInstanceError
+        with tempfile.TemporaryDirectory() as d:
+            s=GoalSupervisor(lambda:sqlite3.connect(Path(d)/"events.db"),lambda:d)
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="id",request_messages=judge_input())
+            pending=s._pending[(d,"id")]
+            self.assertIsInstance(pending,PendingJudge)
+            self.assertEqual(pending.key,(d,"s"))
+            self.assertIsInstance(pending.criteria,tuple)
+            with self.assertRaises(FrozenInstanceError):pending.report="mutated"
