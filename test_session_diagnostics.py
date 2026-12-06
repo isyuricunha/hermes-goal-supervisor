@@ -182,3 +182,31 @@ class SessionDiagnosticsTests(unittest.TestCase):
             self.assertIn("Do not omit missing criteria",hint["context"])
             self.assertIsNone(fixture.s.on_turn_start(session_id="s",turn_id="goal",user_message=fixture.goal["goal"]))
         finally:fixture.doCleanups()
+
+    def test_async_child_completion_stays_with_original_goal_after_resume_or_replace(self):
+        from progress import scope_hash
+        from delegation_observations import summary
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            turn="dispatch"
+            fixture.s.on_turn_start(session_id="s",turn_id=turn,user_message=fixture.message())
+            first=scope_hash(fixture.goal)
+            kwargs=dict(parent_session_id="s",parent_turn_id=turn,child_session_id="private-child",child_goal="secret task")
+            fixture.s.on_subagent("start",**kwargs)
+            fixture.s.on_subagent("start",**kwargs)
+            fixture.goal["created_at"]=time.time()+5;fixture.save()
+            fixture.reload()
+            fixture.s.on_turn_start(session_id="s",turn_id="new",user_message=fixture.message())
+            second=scope_hash(fixture.goal)
+            done=dict(parent_session_id="s",parent_turn_id="new",child_session_id="private-child",
+                child_status="completed",child_summary="secret review",tool_call_history=[{"tool_name":"terminal","status":"ok","tool_input":{"secret":"private"}},{"status":"error"}])
+            fixture.s.on_subagent("stop",**done)
+            fixture.s.on_subagent("stop",**dict(done,child_status="failed"))
+            fixture.s.on_subagent("stop",**dict(done,child_session_id="unseen"))
+            with transaction(fixture.path) as db:
+                self.assertEqual(summary(db,"s",first),(1,1,0,0,0,0,2,1,0))
+                self.assertEqual(summary(db,"s",second),(0,0,0,0,0,0,0,0,0))
+                dump=" ".join(db.iterdump())
+                for raw in ("private-child","secret task","secret review","unseen"):
+                    self.assertNotIn(raw,dump)
+        finally:fixture.doCleanups()

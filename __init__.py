@@ -64,6 +64,20 @@ def register(ctx):
         except Exception:
             logger.warning("goal-supervisor API error observer failed", exc_info=True)
 
+    def child_start(**kwargs):
+        try:
+            supervisor.on_subagent("start", **kwargs)
+        except Exception:
+            logger.warning("goal-supervisor child start observer failed", exc_info=True)
+
+    def child_stop(**kwargs):
+        try:
+            supervisor.on_subagent("stop", **kwargs)
+        except Exception:
+            logger.warning("goal-supervisor child stop observer failed", exc_info=True)
+
+    ctx.register_hook("subagent_start", child_start)
+    ctx.register_hook("subagent_stop", child_stop)
     ctx.register_hook("post_api_request", api_success)
     ctx.register_hook("api_request_error", api_error)
     ctx.register_hook("post_llm_call", turn_end_observer)

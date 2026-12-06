@@ -23,6 +23,7 @@ try:
     from .contract_evidence import contract_fields, evaluate, tool_reference_observation
     from .progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from .judge_payload import parse_object
+    from .delegation_observations import initialize as init_delegations, start as start_delegation, stop as stop_delegation
     from .diagnostics import TurnObservation, initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
     from .contract_quality import contract_quality_flags
     from .history import initialize as init_history, record as record_history, prune as prune_history
@@ -31,6 +32,7 @@ except ImportError:  # Standalone offline tests import core.py directly.
     from contract_evidence import contract_fields, evaluate, tool_reference_observation
     from progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from judge_payload import parse_object
+    from delegation_observations import initialize as init_delegations, start as start_delegation, stop as stop_delegation
     from diagnostics import TurnObservation, initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
     from contract_quality import contract_quality_flags
     from history import initialize as init_history, record as record_history, prune as prune_history
@@ -704,6 +706,47 @@ class GoalSupervisor:
             parts.append(idle["context"])
         return {"context": "\n".join(parts)} if parts else None
 
+    def on_subagent(self, event: str, **kwargs) -> None:
+        """Observe known child identities without storing their goals or summaries.
+
+        Async completions can arrive in a different parent turn. Only a matching
+        persisted start can attribute a stop; never attach it to a newer goal.
+        """
+        parent = kwargs.get("parent_session_id")
+        child = kwargs.get("child_session_id")
+        if (event not in {"start","stop"} or not isinstance(parent,str) or not parent
+                or not isinstance(child,str) or not 0<len(child)<=256 or parent==child):
+            return
+        key = (str(self._profile_factory()),parent)
+        with self._lock:
+            if event == "start":
+                state = self._sessions.get(key)
+                if (not state or not state["observation"].scope
+                        or not state["active_turn_id"]
+                        or state["active_turn_id"] != kwargs.get("parent_turn_id")):
+                    return
+                # A goal can be replaced mid-turn. Attribute only the original
+                # observed native scope if it still matches.
+                native = self._native_active_goal(parent)
+                scope = state["observation"].scope
+                if not native or progress_scope_hash(native) != scope:
+                    return
+            else:
+                # Do not initialize a database for unrelated ordinary delegates.
+                path = Path(key[0]) / "plugin-data" / "goal-supervisor" / "data.db"
+                if not path.is_file() and key not in self._sessions:
+                    return
+            db = self._connect()
+            try:
+                with db:
+                    if event == "start":
+                        start_delegation(db,parent,scope,child)
+                    else:
+                        stop_delegation(db,parent,child,kwargs.get("child_status"),
+                                        kwargs.get("tool_call_history"))
+            finally:
+                db.close()
+
     def on_api_attempt(self, event: str, **kwargs) -> None:
         """Count only identified main-loop API attempts of an observed goal turn."""
         if event not in {"success", "error"}:
@@ -840,7 +883,7 @@ class GoalSupervisor:
                 raise sqlite3.DatabaseError("unsupported goal-supervisor schema version")
             required = {"cycles", "attempts", "evidence", "receipts", "contract_checks",
                         "cycle_progress", "criterion_ref_state", "criterion_history", "verdict_audits",
-                        "cycle_diagnostics", "cycle_api_usage"}
+                        "cycle_diagnostics", "cycle_api_usage", "goal_delegations"}
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             diagnostics_columns = {row[1] for row in db.execute("PRAGMA table_info(cycle_diagnostics)")}
             if (version < 1 or not required.issubset(present)
@@ -921,6 +964,7 @@ class GoalSupervisor:
                 init_history(db)
                 init_review(db)
                 init_diagnostics(db)
+                init_delegations(db)
                 db.execute('PRAGMA user_version=1')
                 db.commit()
             return db
