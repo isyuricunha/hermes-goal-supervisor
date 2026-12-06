@@ -517,10 +517,15 @@ class GoalSupervisor:
             return None
         feedback = self._continuation_advice(key, kwargs.get("user_message"))
         advice = self._contract_quality_advice(key)
-        if feedback:
-            return {"context": "\n".join([feedback, advice["context"]] if advice else [feedback])}
-        if advice is not None:
-            return advice
+        parts = [feedback] if feedback else []
+        if advice:
+            parts.append(advice["context"])
+        idle = None if "possible stagnation" in feedback else self._idle_advice(key)
+        if idle:
+            parts.append(idle["context"])
+        return {"context": "\n".join(parts)} if parts else None
+
+    def _idle_advice(self, key: tuple[str, str]) -> dict | None:
         profile, session = key
         try:
             dbpath = Path(profile) / "plugin-data" / "goal-supervisor" / "data.db"

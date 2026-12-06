@@ -268,3 +268,16 @@ class AuditRegressions(unittest.TestCase):
             cycle()
             with closing(sqlite3.connect(path)) as db:
                 self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(2,))
+
+    def test_native_reason_and_idle_advisory_are_both_delivered(self):
+        from test_progress import ProgressTests
+        fixture=ProgressTests()
+        fixture.setUp()
+        try:
+            fixture.tool(name="terminal");fixture.cycle()
+            for _ in range(3):fixture.cycle()
+            result=fixture.advice()["context"]
+            self.assertIn("Show build output",result)
+            self.assertIn("Three identical",result)
+            self.assertIsNone(fixture.advice())
+        finally:fixture.doCleanups()
