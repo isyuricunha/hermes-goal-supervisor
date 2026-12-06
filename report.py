@@ -7,6 +7,7 @@ Only displays source/outcome and bounded fingerprints. Tool execution success
 does not imply that the requested objective was independently verified.
 """
 from pathlib import Path
+from contextlib import closing
 import sqlite3
 import sys
 
@@ -22,7 +23,7 @@ def main() -> int:
     if not path.is_file():
         print("No judge observations yet (database not created).")
         return 0
-    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         cycles = db.execute("SELECT COUNT(*) FROM cycles").fetchone()[0]
         attempts = db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
         evidence_available = _has_table(db, "evidence")

@@ -216,3 +216,19 @@ class AuditRegressions(unittest.TestCase):
             cycle("s","checking")
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select freshness from criterion_history order by cycle_id desc limit 1").fetchone(),("recent",))
+
+    def test_report_readonly_uri_handles_hash_and_question_mark(self):
+        from core import GoalSupervisor
+        from report import main
+        from unittest.mock import patch
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"history#part?old.db"
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            output=StringIO()
+            with patch("sys.argv",["report.py",str(path)]), redirect_stdout(output):
+                self.assertEqual(main(),0)
+            self.assertIn("1 judge cycles",output.getvalue())
+            self.assertEqual([p.name for p in Path(d).iterdir()],[path.name])
