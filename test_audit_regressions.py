@@ -51,3 +51,8 @@ class AuditRegressions(unittest.TestCase):
         deep=[]
         for _ in range(2000): deep=[deep]
         self.assertEqual(tool_reference_hashes(deep,deep),(set(),set()))
+
+    def test_reference_correlation_respects_case_sensitive_paths(self):
+        from contract_evidence import anchors
+        self.assertFalse(anchors("docs/Result.md") & anchors("docs/result.md"))
+        self.assertTrue(anchors("docs/Result.md") & anchors("docs/Result.md"))

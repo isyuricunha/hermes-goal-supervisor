@@ -34,13 +34,13 @@ def anchors(text: Any) -> set[str]:
     data = text[:32768]
     found: set[str] = set()
     for match in _CODE.finditer(data):
-        reference = " ".join(match.group(1).strip().casefold().split())
+        reference = " ".join(match.group(1).strip().split())
         if reference and len(reference) >= 5:
             found.add(digest(reference))
             if len(found) >= MAX_REFS:
                 return found
     for match in _ARTIFACT.finditer(data):
-        reference = match.group(0).rstrip(".,;:)]}").casefold()
+        reference = match.group(0).rstrip(".,;:)]}")
         if len(reference) >= 5:
             found.add(digest(reference))
             if len(found) >= MAX_REFS:
