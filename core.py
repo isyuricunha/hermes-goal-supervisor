@@ -258,6 +258,8 @@ class GoalSupervisor:
                 outcome = "unknown"
             if outcome == "error":
                 state["tool_failures"] += 1
+            if state["observation"].scope:
+                state["observation"].tools.observe(name, kwargs.get("args"), kwargs.get("result"), outcome)
             snapshot = todo_snapshot(kwargs.get("result")) if name == "todo_list" and outcome == "ok" else ""
             if name == "todo_list" and not snapshot:
                 state["todo_unknown"] = True
@@ -600,7 +602,7 @@ class GoalSupervisor:
                     "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
                 diag = db.execute(
                     "SELECT d.visible_report_chars,d.report_truncated,d.scope_hash,c.at_utc,c.verdict,"
-                    "d.no_tool_rejections,d.budget_index "
+                    "d.no_tool_rejections,d.budget_index,d.max_identical_tool_calls,d.repeated_tool_sets "
                     "FROM cycles c JOIN cycle_diagnostics d ON d.cycle_id=c.id "
                     "WHERE c.session_id=? AND c.id=(SELECT MAX(id) FROM cycles WHERE session_id=?)",
                     (session, session)).fetchone()
@@ -617,6 +619,14 @@ class GoalSupervisor:
                              "though the wording may have changed. Text-only work can be legitimate; "
                              "address a real missing criterion, verify the existing artifact or "
                              "identify the true blocker. Do not just rephrase completion.")
+            if (diag and diag[2] == scope and diag[4] == "continue" and _recent_timestamp(diag[3])
+                    and type(entry.get("turns_used")) is int and diag[6] is not None
+                    and entry["turns_used"] == diag[6] + 1
+                    and (diag[7] >= 5 or diag[8] >= 3)):
+                parts.append("[Goal supervisor: repeated exact tool observations] Identical tool "
+                             "arguments and results recurred. Polling and legitimate independent checks "
+                             "can repeat; do not infer failure. If the same check is redundant, change "
+                             "the diagnostic method or address the missing criterion instead.")
             if (row and row[0] == scope and row[2] == "continue"
                     and _recent_timestamp(row[3])):
                 if row[1] >= 3:
@@ -793,7 +803,7 @@ class GoalSupervisor:
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             diagnostics_columns = {row[1] for row in db.execute("PRAGMA table_info(cycle_diagnostics)")}
             if (version < 1 or not required.issubset(present)
-                    or "no_tool_rejections" not in diagnostics_columns):
+                    or not {"no_tool_rejections", "repeated_tool_sets"}.issubset(diagnostics_columns)):
                 db.execute("""
                     CREATE TABLE IF NOT EXISTS cycles (
                         id INTEGER PRIMARY KEY,
@@ -1019,7 +1029,7 @@ class GoalSupervisor:
                     db, cycle_id=cycle_id, session_id=session, scope_hash=scope_hash,
                     checks=checks or [],
                 )
-                truncated, no_tool_rejections = record_diagnostics(
+                truncated, no_tool_rejections, max_identical, repeated_sets = record_diagnostics(
                     db, cycle_id, progress_scope, state["pending_report"], state["observation"],
                     calls, verdict, bool(previous and _recent_timestamp(previous[5])),
                 )
@@ -1030,6 +1040,7 @@ class GoalSupervisor:
                     todo_stall=todo_repeated >= 3,
                     todo_replay=replay_repeated >= 2 and todo_repeated == 0,
                     report_truncated=truncated, no_tool_rejections=no_tool_rejections,
+                    max_identical=max_identical, repeated_sets=repeated_sets,
                 )
                 if cycle_id % _PRUNE_EVERY == 0:
                     db.execute("DELETE FROM cycles WHERE id NOT IN "

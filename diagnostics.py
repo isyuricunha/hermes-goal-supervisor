@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 from hashlib import sha256
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+try:
+    from .tool_observations import ToolObservations
+except ImportError:
+    from tool_observations import ToolObservations
 
 TRUNCATION_SUFFIX = "… [truncated]"
 NATIVE_REPORT_BUDGET = 4000
@@ -17,7 +22,11 @@ CREATE TABLE IF NOT EXISTS cycle_diagnostics (
     turn_observed INTEGER NOT NULL DEFAULT 0,
     budget_index INTEGER,
     full_report_chars INTEGER,
-    no_tool_rejections INTEGER NOT NULL DEFAULT 0
+    no_tool_rejections INTEGER NOT NULL DEFAULT 0,
+    tool_set_hash TEXT NOT NULL DEFAULT '',
+    duplicate_tool_calls INTEGER NOT NULL DEFAULT 0,
+    max_identical_tool_calls INTEGER NOT NULL DEFAULT 0,
+    repeated_tool_sets INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -46,6 +55,7 @@ class TurnObservation:
     final_chars: int | None = None
     final_hash: str = ""
     prefix_hash: str = ""
+    tools: ToolObservations = field(default_factory=ToolObservations)
 
     def finish(self, text):
         if not isinstance(text, str) or not text or len(text) > 262144:
@@ -73,6 +83,10 @@ def initialize(db):
         ("budget_index", "INTEGER"),
         ("full_report_chars", "INTEGER"),
         ("no_tool_rejections", "INTEGER NOT NULL DEFAULT 0"),
+        ("tool_set_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("duplicate_tool_calls", "INTEGER NOT NULL DEFAULT 0"),
+        ("max_identical_tool_calls", "INTEGER NOT NULL DEFAULT 0"),
+        ("repeated_tool_sets", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if name not in columns:
             db.execute(f"ALTER TABLE cycle_diagnostics ADD COLUMN {name} {declaration}")
@@ -84,25 +98,36 @@ def record(db, cycle_id, scope, report, observation, calls, verdict, previous_re
                    and observation.matches(report, visible, truncated))
     budget = observation.budget_index if matched else None
     streak = 0
+    prior = db.execute(
+        """SELECT d.scope_hash,d.budget_index,d.no_tool_rejections,c.verdict,
+                  d.tool_set_hash,d.repeated_tool_sets
+           FROM cycle_diagnostics d JOIN cycles c ON c.id=d.cycle_id
+           WHERE c.session_id=(SELECT session_id FROM cycles WHERE id=?)
+             AND c.id=(SELECT MAX(id) FROM cycles WHERE id<? AND
+                 session_id=(SELECT session_id FROM cycles WHERE id=?))""",
+        (cycle_id, cycle_id, cycle_id),
+    ).fetchone()
+    consecutive = (matched and budget is not None and previous_recent and prior
+                   and prior[0] == scope and prior[1] == budget - 1 and prior[3] == "continue")
     if matched and budget is not None and calls == 0 and verdict == "continue":
-        streak = 1
-        prior = db.execute(
-            """SELECT d.scope_hash,d.budget_index,d.no_tool_rejections,c.verdict
-               FROM cycle_diagnostics d JOIN cycles c ON c.id=d.cycle_id
-               WHERE c.session_id=(SELECT session_id FROM cycles WHERE id=?)
-                 AND c.id=(SELECT MAX(id) FROM cycles WHERE id<? AND
-                     session_id=(SELECT session_id FROM cycles WHERE id=?))""",
-            (cycle_id, cycle_id, cycle_id),
-        ).fetchone()
-        if (previous_recent and prior and prior[0] == scope
-                and prior[1] == budget - 1 and prior[3] == "continue"):
-            streak += prior[2]
+        streak = 1 + (prior[2] if consecutive else 0)
+    maximum, duplicates, set_hash = observation.tools.summary()
+    # Coverage must include every observed call. Missing data (including TODO
+    # or polling) disables the set comparison; the duplicate counts are lower bounds.
+    if not matched or sum(observation.tools.counts.values()) != calls:
+        set_hash = ""
+    repeated_sets = 0
+    if matched and budget is not None and verdict == "continue" and set_hash:
+        repeated_sets = 1 + (prior[5] if consecutive and prior[4] == set_hash else 0)
     db.execute("""INSERT INTO cycle_diagnostics(
         cycle_id,scope_hash,visible_report_chars,report_truncated,turn_observed,
-        budget_index,full_report_chars,no_tool_rejections) VALUES(?,?,?,?,?,?,?,?)""",
+        budget_index,full_report_chars,no_tool_rejections,tool_set_hash,
+        duplicate_tool_calls,max_identical_tool_calls,repeated_tool_sets)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
         (cycle_id,scope,visible,int(truncated),int(matched),budget,
-         observation.final_chars if matched else None,streak))
-    return truncated, streak
+         observation.final_chars if matched else None,streak,set_hash,
+         duplicates,maximum,repeated_sets))
+    return truncated, streak, maximum, repeated_sets
 
 
 def prune(db):

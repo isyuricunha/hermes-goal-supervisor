@@ -71,3 +71,34 @@ class SessionDiagnosticsTests(unittest.TestCase):
         self.assertEqual(obs.final_chars,6843)
         self.assertFalse(obs.matches("q"*4000+"… [truncated]",4000,True))
         self.assertFalse(obs.matches("short",5,False))
+
+    def test_exact_multi_tool_sets_across_rejections_and_changed_result(self):
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            for i in range(4):
+                turn=f"turn{i}"
+                fixture.s.on_turn_start(session_id="s",turn_id=turn,user_message=fixture.message())
+                for name in ("terminal","read_file"):
+                    fixture.s.on_tool(session_id="s",turn_id=turn,tool_name=name,status="ok",
+                        args={"path":"private"},result="same" if i<3 else "changed")
+                report=f"Different report {i}"
+                fixture.s.on_turn_end(session_id="s",turn_id=turn,assistant_response=report)
+                fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],report))
+                fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+                fixture.goal.update(last_verdict="continue",last_reason="Need evidence",last_turn_at=time.time(),turns_used=i+1);fixture.save()
+                if i==2:self.assertIn("repeated exact tool observations",fixture.advice()["context"])
+            with transaction(fixture.path) as db:
+                self.assertEqual(db.execute("select repeated_tool_sets from cycle_diagnostics order by cycle_id").fetchall(),[(1,),(2,),(3,),(1,)])
+                self.assertNotIn("private", " ".join(db.iterdump()))
+        finally:fixture.doCleanups()
+
+    def test_exact_tool_fingerprint_skips_polling_oversized_and_unknown(self):
+        from tool_observations import ToolObservations,fingerprint
+        obs=ToolObservations()
+        for _ in range(6):obs.observe("terminal",{"command":"test"},"unchanged","ok")
+        self.assertEqual(obs.summary()[:2],(6,5))
+        self.assertTrue(obs.summary()[2])
+        obs.observe("process_manage",{"action":"poll"},"running","ok")
+        self.assertFalse(obs.summary()[2])
+        self.assertEqual(fingerprint("x"*20000,max_chars=1000),"")
+        self.assertEqual(fingerprint({"x":float("nan")},max_chars=1000),"")

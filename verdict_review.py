@@ -55,7 +55,7 @@ def metadata(raw):
 
 def audit(db, cycle_id, verdict, checks, scope, reason_present, wait_target, stall=False,
           contract_flags=(), todo_stall=False, todo_replay=False, report_truncated=False,
-          no_tool_rejections=0):
+          no_tool_rejections=0, max_identical=0, repeated_sets=0):
     """Flag observable gaps, never assert a false-positive criterion failure."""
     flags = []
     assessment = "normal"
@@ -113,6 +113,8 @@ def audit(db, cycle_id, verdict, checks, scope, reason_present, wait_target, sta
             flag("repeated_todo_replay", "review")
         if no_tool_rejections >= 3:
             flag("repeated_rejection_without_tool_observations", "review")
+        if max_identical >= 5 or repeated_sets >= 3:
+            flag("repeated_exact_tool_observations", "review")
     elif verdict not in ("done", "blocked", "wait", "continue"):
         flag("judge_verdict_unparsed")
     if report_truncated:
