@@ -197,3 +197,22 @@ class AuditRegressions(unittest.TestCase):
             cycle()
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select repeated_idle_cycles from cycles order by id desc limit 1").fetchone(),(1,))
+
+    def test_unrelated_session_activity_does_not_age_evidence(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d);path=home/"events.db"
+            with sqlite3.connect(home/"state.db") as db:
+                db.execute("create table state_meta(key text primary key,value text)")
+                db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps({"status":"active","goal":"Ship the project","contract":{"verification":"docs/result.md"}})))
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            def cycle(session,response):
+                s.before_auxiliary(aux_task="goal_judge",session_id=session,request_messages=judge_input(response=response))
+                s.after_auxiliary(aux_task="goal_judge",session_id=session,response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            s.on_tool(session_id="s",tool_name="terminal",status="ok",result="docs/result.md")
+            cycle("s","docs/result.md")
+            for i in range(10):cycle("other","working")
+            cycle("s","checking")
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select freshness from criterion_history order by cycle_id desc limit 1").fetchone(),("recent",))

@@ -121,7 +121,12 @@ def record(db, *, cycle_id: int, session_id: str, scope_hash: str, checks: list[
         possible_regression = sum(bool(r[2] and r[3] > r[2]) for r in rows)
         if not last_success:
             freshness = "unobserved"
-        elif cycle_id-last_success >= STALE_AFTER_CYCLES:
+        elif 1 + db.execute(
+            """SELECT COUNT(DISTINCT h.cycle_id) FROM criterion_history h
+               JOIN cycles c ON c.id=h.cycle_id
+               WHERE c.session_id=? AND h.scope_hash=? AND h.cycle_id>? AND h.cycle_id<?""",
+            (session_id, scope_hash, last_success, cycle_id),
+        ).fetchone()[0] >= STALE_AFTER_CYCLES and cycle_id != last_success:
             freshness = "older"
         else:
             freshness = "recent"
