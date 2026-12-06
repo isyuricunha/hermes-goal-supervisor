@@ -312,10 +312,8 @@ class GoalSupervisor:
         request_id = kwargs.get("api_request_id")
         with self._lock:
             state = self._state(key)
-            if goal_hash:
-                state["pending_goal"] = goal_hash
-            if response_hash:
-                state["pending_response"] = response_hash
+            state["pending_goal"] = goal_hash
+            state["pending_response"] = response_hash
             criteria, scope = self._contract_bundle(key[1], goal_hash)
             state["pending_criteria"] = criteria
             state["pending_scope"] = scope
@@ -369,10 +367,8 @@ class GoalSupervisor:
                 return
             state = self._state(key)
             if pending:
-                if pending[1]:
-                    state["pending_goal"] = pending[1]
-                if pending[2]:
-                    state["pending_response"] = pending[2]
+                state["pending_goal"] = pending[1]
+                state["pending_response"] = pending[2]
                 state["pending_criteria"] = pending[3]
                 state["pending_report"] = pending[4]
                 state["pending_scope"] = pending[5]

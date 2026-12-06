@@ -149,3 +149,16 @@ class AuditRegressions(unittest.TestCase):
             s.after_auxiliary(aux_task="goal_judge",api_request_id="final",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(1,))
+
+    def test_unrecognized_prompt_cannot_inherit_previous_pending_hashes(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db"
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input())
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",error="provider error")
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=[{"role":"user","content":"unknown format"}])
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select goal_hash,response_hash from cycles").fetchone(),("",""))
