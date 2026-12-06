@@ -116,6 +116,46 @@ with closing(sqlite3.connect(dbpath)) as db:
     assert counts == [(1,), (2,), (3,)], counts
     assert reason not in " ".join(db.iterdump())
 assert load_goal(session).status == "active"
+
+# Real judge prompt construction: only replace the paid provider boundary.
+session = "native-judge-window-probe"
+manager = GoalManager(session)
+manager.set("Verify all page criteria", contract=GoalContract(verification="Show actual checks"))
+supervisor = GoalSupervisor(lambda: plugin_db("goal-supervisor"), lambda: str(home))
+reason = "The evidence after the first 4000 characters was not visible."
+def provider_boundary(call_llm, system_prompt, user_prompt, timeout):
+    supervisor.before_auxiliary(aux_task="goal_judge", session_id=session,
+        api_request_id="native-window", request_messages=[
+            {"role":"system","content":system_prompt},{"role":"user","content":user_prompt}])
+    raw = json.dumps({"verdict":"continue","reason":reason})
+    supervisor.after_auxiliary(aux_task="goal_judge",api_request_id="native-window",
+        response={"assistant_message":{"content":raw}})
+    return raw
+with patch("hermes_cli.goals._call_goal_judge_llm",side_effect=provider_boundary):
+    for i in range(3):
+        turn = f"window-{i}"
+        prompt = manager.next_continuation_prompt()
+        context = supervisor.on_turn_start(session_id=session,turn_id=turn,user_message=prompt)
+        if i == 0:
+            assert "evidence budget" in context["context"], context
+        if i == 1:
+            assert "truncated judge evidence" in context["context"], context
+        report = "Actual check evidence " + ("x" * 6800) + str(i)
+        supervisor.on_api_attempt("success", session_id=session,turn_id=turn,
+            api_request_id=f"main-{i}",usage={"input_tokens":100,"output_tokens":30,
+                "cache_read_tokens":900,"cache_write_tokens":0,"reasoning_tokens":5})
+        supervisor.on_turn_end(session_id=session,turn_id=turn,assistant_response=report)
+        decision=manager.evaluate_after_turn(report)
+        assert decision["verdict"]=="continue",decision
+    advice=supervisor.on_turn_start(session_id=session,turn_id="next",user_message=manager.next_continuation_prompt())
+    assert "repeated rejection without new tool observations" in advice["context"], advice
+with closing(sqlite3.connect(dbpath)) as db:
+    rows=db.execute("SELECT d.visible_report_chars,d.full_report_chars,d.report_truncated,d.no_tool_rejections "
+        "FROM cycle_diagnostics d JOIN cycles c ON c.id=d.cycle_id WHERE c.session_id=? ORDER BY c.id",(session,)).fetchall()
+    assert rows==[(4000,len(report),1,1),(4000,len(report),1,2),(4000,len(report),1,3)],rows
+    assert db.execute("SELECT count(*) FROM cycle_api_usage u JOIN cycles c ON c.id=u.cycle_id "
+        "WHERE c.session_id=? AND u.cache_read_tokens=900",(session,)).fetchone()==(3,)
+    assert db.execute("PRAGMA integrity_check").fetchone()==("ok",)
 """
 
 
