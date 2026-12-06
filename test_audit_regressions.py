@@ -611,3 +611,30 @@ class AuditRegressions(unittest.TestCase):
             s.on_tool(session_id="s",turn_id="same",tool_name="terminal",status="ok")
             s.on_turn_start(session_id="s",turn_id="same")
             self.assertEqual(s._sessions[(d,"s")]["tool_calls"],1)
+
+    def test_concurrent_observers_serialize_cycle_streaks_and_children(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db"
+            def new():return GoalSupervisor(lambda:sqlite3.connect(path,timeout=5),lambda:d)
+            initial=new()
+            initial.on_tool(session_id="s",tool_name="terminal",status="ok")
+            initial.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input())
+            initial.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with transaction(path) as db:self.assertEqual(db.execute("pragma journal_mode=wal").fetchone(),("wal",))
+            barrier=Barrier(2,timeout=5)
+            def worker():
+                s=new()
+                s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input())
+                barrier.wait()
+                s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for future in (pool.submit(worker),pool.submit(worker)):future.result(timeout=10)
+            with transaction(path) as db:
+                self.assertEqual(db.execute("select repeated_idle_cycles from cycles order by id").fetchall(),[(0,),(1,),(2,)])
+                self.assertEqual(db.execute("pragma integrity_check").fetchone(),("ok",))
+                for table in ("evidence","cycle_progress","verdict_audits"):
+                    self.assertEqual(db.execute("select count(*) from "+table).fetchone(),(3,))

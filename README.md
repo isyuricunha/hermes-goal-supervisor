@@ -52,8 +52,8 @@ python3 ~/.hermes/plugins/goal-supervisor/report.py --receipts
 python3 ~/.hermes/plugins/goal-supervisor/report.py --session SESSION_ID --limit 20
 ```
 
-For a non-default profile, pass that profile's plugin database path as the
-first argument. Reports include session identifiers and metadata; review
+For a non-default profile, set the existing HERMES_HOME environment variable or
+pass that profile's plugin database path as the first argument. Reports include session identifiers and metadata; review
 them before sharing. No external telemetry is sent.
 
 ## Native goal-draft contract is primary
@@ -205,7 +205,8 @@ and [upstream continuation-feedback issue](https://github.com/NousResearch/herme
 - Tool receipts contain bounded tool identifiers, explicit outcome
   (ok/error/unknown), and opaque result fingerprints.
 - A cycle stores a bounded number of raw-free receipts; reference sets are
-  temporary in memory only, dropped after recording.
+  temporary in memory only, dropped after recording. Partial input and reference
+  sampling are disclosed in criterion history.
 - Native `/goal gate` support remains optional and is never required. For users
   of `/goal draft` alone, the absence of gates is normal and causes no failure.
 - Possible stagnation: three repeated idle `continue` cycles, after this
@@ -262,7 +263,7 @@ hermes plugins doctor --ci .
 The automated tests use temporary fixtures and do not require a model API
 key or an active gateway.
  An optional native integration test uses a
-real GoalManager, TodoStore and persistence store, with simulated judge
+real GoalManager, TodoStore, plugin storage and native context collector, with simulated judge
 responses and an isolated profile. Run it with the Python interpreter
 from the existing Hermes environment:
 
