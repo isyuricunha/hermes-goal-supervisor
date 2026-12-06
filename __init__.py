@@ -46,6 +46,13 @@ def register(ctx):
             logger.warning("goal-supervisor turn advice failed", exc_info=True)
             return None
 
+    def turn_end_observer(**kwargs):
+        try:
+            supervisor.on_turn_end(**kwargs)
+        except Exception:
+            logger.warning("goal-supervisor final turn observer failed", exc_info=True)
+
+    ctx.register_hook("post_llm_call", turn_end_observer)
     ctx.register_hook("post_tool_call", tool_observer)
     ctx.register_hook("pre_auxiliary_call", before_judge)
     ctx.register_hook("post_auxiliary_call", after_judge)

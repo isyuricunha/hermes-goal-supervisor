@@ -23,7 +23,7 @@ try:
     from .contract_evidence import contract_fields, evaluate, tool_reference_observation
     from .progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from .judge_payload import parse_object
-    from .diagnostics import initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
+    from .diagnostics import TurnObservation, initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
     from .contract_quality import contract_quality_flags
     from .history import initialize as init_history, record as record_history, prune as prune_history
     from .verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
@@ -31,7 +31,7 @@ except ImportError:  # Standalone offline tests import core.py directly.
     from contract_evidence import contract_fields, evaluate, tool_reference_observation
     from progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from judge_payload import parse_object
-    from diagnostics import initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
+    from diagnostics import TurnObservation, initialize as init_diagnostics, record as record_diagnostics, prune as prune_diagnostics
     from contract_quality import contract_quality_flags
     from history import initialize as init_history, record as record_history, prune as prune_history
     from verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
@@ -220,6 +220,7 @@ class GoalSupervisor:
                 "todo_only": True, "todo_state": "", "todo_changed": False,
                 "todo_calls": 0, "todo_unknown": False,
                 "progress_scope": "", "active_turn_id": "", "activity_epoch": 0,
+                "observation": TurnObservation(),
             }
         return self._sessions[key]
 
@@ -513,7 +514,7 @@ class GoalSupervisor:
                              references=[], pending_goal="", pending_response="",
                              pending_criteria=[], pending_report="", pending_scope="",
                              todo_only=True, todo_state="", todo_changed=False, progress_scope="",
-                             todo_calls=0, todo_unknown=False)
+                             todo_calls=0, todo_unknown=False, observation=TurnObservation())
 
     def _contract_quality_advice(self, key: tuple[str, str]) -> dict | None:
         """Advise once per active contract scope; do not mutate goal state."""
@@ -598,7 +599,8 @@ class GoalSupervisor:
                     "FROM cycles c LEFT JOIN cycle_progress p ON p.cycle_id=c.id "
                     "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
                 diag = db.execute(
-                    "SELECT d.visible_report_chars,d.report_truncated,d.scope_hash,c.at_utc,c.verdict "
+                    "SELECT d.visible_report_chars,d.report_truncated,d.scope_hash,c.at_utc,c.verdict,"
+                    "d.no_tool_rejections,d.budget_index "
                     "FROM cycles c JOIN cycle_diagnostics d ON d.cycle_id=c.id "
                     "WHERE c.session_id=? AND c.id=(SELECT MAX(id) FROM cycles WHERE session_id=?)",
                     (session, session)).fetchone()
@@ -607,6 +609,14 @@ class GoalSupervisor:
                              f"{diag[0]}-character report prefix, not its full text. Place all decisive "
                              "checks and criterion coverage first in a compact final report. Do not "
                              "merely paste the same long document again or conceal unmet criteria.")
+            if (diag and diag[2] == scope and diag[4] == "continue" and _recent_timestamp(diag[3])
+                    and type(entry.get("turns_used")) is int and diag[6] is not None
+                    and entry["turns_used"] == diag[6] + 1 and diag[5] >= 3):
+                parts.append("[Goal supervisor: repeated rejection without new tool observations] "
+                             "Three consecutive fully observed CONTINUE turns used no tools, even "
+                             "though the wording may have changed. Text-only work can be legitimate; "
+                             "address a real missing criterion, verify the existing artifact or "
+                             "identify the true blocker. Do not just rephrase completion.")
             if (row and row[0] == scope and row[2] == "continue"
                     and _recent_timestamp(row[3])):
                 if row[1] >= 3:
@@ -638,7 +648,13 @@ class GoalSupervisor:
                 state = self._state(key)
                 if state["active_turn_id"] != turn_id:
                     state["activity_epoch"] += 1
-                    state.update(active_turn_id=turn_id, tool_calls=0, tool_failures=0,
+                    native = self._native_active_goal(key[1])
+                    budget = native.get("turns_used")
+                    observation = TurnObservation(
+                        progress_scope_hash(native) if native.get("goal") else "",
+                        budget if type(budget) is int and budget >= 0 else None,
+                    )
+                    state.update(observation=observation, active_turn_id=turn_id, tool_calls=0, tool_failures=0,
                                  names=set(), tool_event_ids=set(), receipts=[], references=[],
                                  todo_only=True, todo_state="", todo_changed=False,
                                  todo_calls=0, todo_unknown=False)
@@ -651,6 +667,17 @@ class GoalSupervisor:
         if idle:
             parts.append(idle["context"])
         return {"context": "\n".join(parts)} if parts else None
+
+    def on_turn_end(self, **kwargs) -> None:
+        """Observe the final text length and digests, never retain its content."""
+        key = self._key(kwargs)
+        turn_id = kwargs.get("turn_id")
+        if key is None or not isinstance(turn_id, str) or not turn_id:
+            return
+        with self._lock:
+            state = self._sessions.get(key)
+            if state and state["active_turn_id"] == turn_id:
+                state["observation"].finish(kwargs.get("assistant_response"))
 
     def _idle_advice(self, key: tuple[str, str]) -> dict | None:
         profile, session = key
@@ -764,7 +791,9 @@ class GoalSupervisor:
                         "cycle_progress", "criterion_ref_state", "criterion_history", "verdict_audits",
                         "cycle_diagnostics"}
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if version < 1 or not required.issubset(present):
+            diagnostics_columns = {row[1] for row in db.execute("PRAGMA table_info(cycle_diagnostics)")}
+            if (version < 1 or not required.issubset(present)
+                    or "no_tool_rejections" not in diagnostics_columns):
                 db.execute("""
                     CREATE TABLE IF NOT EXISTS cycles (
                         id INTEGER PRIMARY KEY,
@@ -990,14 +1019,17 @@ class GoalSupervisor:
                     db, cycle_id=cycle_id, session_id=session, scope_hash=scope_hash,
                     checks=checks or [],
                 )
-                truncated = record_diagnostics(db, cycle_id, progress_scope, state["pending_report"])
+                truncated, no_tool_rejections = record_diagnostics(
+                    db, cycle_id, progress_scope, state["pending_report"], state["observation"],
+                    calls, verdict, bool(previous and _recent_timestamp(previous[5])),
+                )
                 record_review(
                     db, cycle_id, verdict, checks or [], scope_hash,
                     reason_present, wait_target, repeated >= 3,
                     contract_flags=contract_quality_flags(state["pending_criteria"]) if scope_hash else (),
                     todo_stall=todo_repeated >= 3,
                     todo_replay=replay_repeated >= 2 and todo_repeated == 0,
-                    report_truncated=truncated,
+                    report_truncated=truncated, no_tool_rejections=no_tool_rejections,
                 )
                 if cycle_id % _PRUNE_EVERY == 0:
                     db.execute("DELETE FROM cycles WHERE id NOT IN "
