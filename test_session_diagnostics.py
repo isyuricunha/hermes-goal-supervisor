@@ -172,3 +172,13 @@ class SessionDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(db.execute("select count(*) from attempts").fetchone(),(0,))
                 self.assertNotIn("private"," ".join(db.iterdump()))
         finally:fixture.doCleanups()
+
+    def test_first_goal_turn_gets_proactive_budget_hint_not_normal_chat(self):
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            self.assertIsNone(fixture.s.on_turn_start(session_id="s",turn_id="chat",user_message="ordinary chat"))
+            hint=fixture.s.on_turn_start(session_id="s",turn_id="goal",user_message=fixture.goal["goal"])
+            self.assertIn("evidence budget",hint["context"])
+            self.assertIn("Do not omit missing criteria",hint["context"])
+            self.assertIsNone(fixture.s.on_turn_start(session_id="s",turn_id="goal",user_message=fixture.goal["goal"]))
+        finally:fixture.doCleanups()

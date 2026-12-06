@@ -502,7 +502,8 @@ class GoalSupervisor:
                 checks = evaluate(
                     state["pending_criteria"], state["pending_report"], state["references"]
                 )
-                if state["tool_calls"] > len(state["receipts"]):
+                from_truncation = state["pending_report"].endswith("… [truncated]")
+                if state["tool_calls"] > len(state["receipts"]) or from_truncation:
                     for criterion in checks:
                         criterion["_sampled"] = True
                 self._record_cycle(
@@ -668,6 +669,7 @@ class GoalSupervisor:
         if key is None or kwargs.get("parent_session_id"):
             return None
         turn_id = kwargs.get("turn_id")
+        first_goal_turn = False
         if isinstance(turn_id, str) and turn_id:
             with self._lock:
                 state = self._state(key)
@@ -679,6 +681,10 @@ class GoalSupervisor:
                         progress_scope_hash(native) if native.get("goal") else "",
                         budget if type(budget) is int and budget >= 0 else None,
                     )
+                    message = kwargs.get("user_message")
+                    goal = native.get("goal")
+                    first_goal_turn = bool(goal and budget == 0 and
+                                           (message == goal or continuation_matches(message,goal)))
                     state.update(observation=observation, active_turn_id=turn_id, tool_calls=0, tool_failures=0,
                                  names=set(), tool_event_ids=set(), receipts=[], references=[],
                                  todo_only=True, todo_state="", todo_changed=False,
@@ -686,6 +692,11 @@ class GoalSupervisor:
         feedback = self._continuation_advice(key, kwargs.get("user_message"))
         advice = self._contract_quality_advice(key)
         parts = [feedback] if feedback else []
+        if first_goal_turn and not feedback:
+            parts.append("[Goal supervisor: evidence budget] The native judge currently reads only "
+                         "the first 4,000 characters of the final response. Put concrete, "
+                         "criterion-by-criterion checks first (target under 3,500 characters); "
+                         "keep full artifacts on disk. Do not omit missing criteria or invent proof.")
         if advice:
             parts.append(advice["context"])
         idle = None if "possible stagnation" in feedback else self._idle_advice(key)
