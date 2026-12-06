@@ -515,3 +515,14 @@ class AuditRegressions(unittest.TestCase):
             with transaction(path) as db:
                 self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(3,))
                 self.assertEqual(db.execute("select repeated_idle_cycles from cycles order by id desc limit 1").fetchone(),(1,))
+
+    def test_ambiguous_duplicate_and_nested_judge_json_is_unknown(self):
+        from core import _parse_verdict
+        from verdict_review import metadata
+        for raw in ('{"verdict":"done","verdict":"blocked"}',
+                    'broken {"outer":{"verdict":"done"}',
+                    'Result {"verdict":"done"} then {"verdict":"blocked"}',
+                    '{"verdict":"done","value":NaN}'):
+            self.assertEqual(_parse_verdict(raw),"unknown",raw)
+            self.assertEqual(metadata(raw),(False,"none"),raw)
+        self.assertEqual(_parse_verdict('Result: {"verdict":"continue"} end'),"continue")
