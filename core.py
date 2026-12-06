@@ -642,7 +642,8 @@ class GoalSupervisor:
                                  "scroll/pointer state before a fresh capture. If capture and DOM disagree, "
                                  "test independently; do not claim an unobserved interaction worked.")
             if (row and row[0] == scope and row[2] == "continue"
-                    and _recent_timestamp(row[3])):
+                    and _recent_timestamp(row[3]) and entry.get("turns_used") != 0
+                    and (not diag or diag[6] is None or entry.get("turns_used") == diag[6] + 1)):
                 if row[1] >= 3:
                     parts.append("[Goal supervisor: possible stagnation] Three or more CONTINUE cycles "
                                  "observed the same TODO state and no other observed tool activity. "
@@ -727,7 +728,7 @@ class GoalSupervisor:
             if not isinstance(entry, dict) or entry.get("status") != "active":
                 return None
             goal = entry.get("goal")
-            if not isinstance(goal, str):
+            if not isinstance(goal, str) or entry.get("turns_used") == 0:
                 return None
             rendered = goal if len(goal) <= 2000 else goal[:2000] + "… [truncated]"
             if _digest(rendered) != cycle[2]:
@@ -940,6 +941,17 @@ class GoalSupervisor:
             goal_hash = state["pending_goal"]
             reply_hash = state["pending_response"]
             repeated = 0
+            observation = state["observation"]
+            prior_budget = db.execute(
+                "SELECT d.budget_index FROM cycles c LEFT JOIN cycle_diagnostics d ON d.cycle_id=c.id "
+                "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
+            # Native /goal resume resets turns_used to zero. Never carry a
+            # fully observed run's streak across a gap or manual budget reset.
+            budget_contiguous = (
+                observation.budget_index is None or
+                bool(prior_budget and prior_budget[0] is not None
+                     and observation.budget_index == prior_budget[0] + 1)
+            )
             # No-tool cycles are ambiguous until this plugin has actually seen a
             # tool from this session. In particular, activation mid-turn must
             # never be mistaken for an idle agent.
@@ -952,6 +964,7 @@ class GoalSupervisor:
                 repeated = 1
                 if (previous and previous[0] == goal_hash and previous[1] == reply_hash
                         and previous[2] == "continue" and previous[3] == 0
+                        and budget_contiguous
                         and (previous[6] or "") == state["progress_scope"]
                         and _recent_timestamp(previous[5])):
                     repeated = previous[4] + 1
@@ -978,8 +991,8 @@ class GoalSupervisor:
                     "p.repeated_todo_replay_cycles "
                     "FROM cycles c LEFT JOIN cycle_progress p ON c.id=p.cycle_id "
                     "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
-                same = (prior and prior[:2] == (progress_scope, todo_hash) and prior[3] == "continue"
-                        and _recent_timestamp(prior[4]))
+                same = (budget_contiguous and prior and prior[:2] == (progress_scope, todo_hash)
+                        and prior[3] == "continue" and _recent_timestamp(prior[4]))
                 if state["todo_only"]:
                     todo_repeated = (prior[2] if same else 0) + 1
                 if state["todo_calls"] >= 5:

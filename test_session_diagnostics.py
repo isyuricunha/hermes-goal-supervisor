@@ -127,3 +127,26 @@ class SessionDiagnosticsTests(unittest.TestCase):
             self.assertIn("ensure_real_tab",hint)
             self.assertIn("do not claim an unobserved interaction",hint)
         finally:fixture.doCleanups()
+
+    def test_native_resume_resets_legacy_todo_streak_without_erasing_history(self):
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            for i in range(3):
+                turn=f"turn{i}"
+                fixture.s.on_turn_start(session_id="s",turn_id=turn,user_message=fixture.message())
+                fixture.tool()
+                report=f"report {i}"
+                fixture.s.on_turn_end(session_id="s",turn_id=turn,assistant_response=report)
+                fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],report))
+                fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+                fixture.goal.update(last_verdict="continue",last_reason="Need evidence",last_turn_at=time.time(),turns_used=i+1);fixture.save()
+            fixture.goal["turns_used"]=0;fixture.save()
+            hint=fixture.s.on_turn_start(session_id="s",turn_id="resume",user_message=fixture.message())
+            self.assertNotIn("possible stagnation",hint["context"])
+            fixture.tool()
+            report="resumed"
+            fixture.s.on_turn_end(session_id="s",turn_id="resume",assistant_response=report)
+            fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],report))
+            fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            self.assertEqual(fixture.counts(),[1,2,3,1])
+        finally:fixture.doCleanups()
