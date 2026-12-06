@@ -2,6 +2,45 @@
 
 <!-- version list -->
 
+## v1.3.1 (2026-12-06)
+
+### Bug Fixes
+
+- Bound judge message content assembly
+  ([`2cf3a47`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/2cf3a478ee91f1be57a9692979dc15ba77f1d410))
+
+- Expose bounded reference sampling and exclude incomplete trailing tokens
+  ([`544f2db`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/544f2db4f66999cb94c18d47f649225e74a0b4c3))
+
+- Handle malformed retained audit metadata in reports
+  ([`e2c36a6`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/e2c36a69d4cbf55c6115b1707f38e6dd411bd53a))
+
+- Honor the active Hermes home in standalone reports
+  ([`c588b3d`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/c588b3ddea144421681c17f8875169cf7c69280b))
+
+- Reject ambiguous judge reply JSON instead of promoting nested verdicts
+  ([`cbff58e`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/cbff58e226bb5b86bc33c793b591e1ff4ef82ae9))
+
+- Release consumed tool and judge state after failed persistence
+  ([`e3ed261`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/e3ed261985d6c33d01c0bd5a6143dc70f66eeace))
+
+- Treat invalid persisted timestamps as stale observations
+  ([`50bd4f4`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/50bd4f4c98e5e50cc32418bb268a54d428215a32))
+
+### Refactoring
+
+- Model pending judge requests with immutable named fields
+  ([`c9db5ae`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/c9db5ae0c43b725df87388b30075343e92732505))
+
+### Testing
+
+- Exercise native pre-LLM context collection and turn deduplication
+  ([`e6700c9`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/e6700c9b91519d847fc72bc11487da8f27aa1e90))
+
+- Verify concurrent SQLite observers preserve exact streaks and atomic evidence
+  ([`9fd5e59`](https://github.com/isyuricunha/hermes-goal-supervisor/commit/9fd5e5915f4351588b47b16c39c58e28a69889dd))
+
+
 ## v1.3.0 (2026-12-06)
 
 ### Bug Fixes
