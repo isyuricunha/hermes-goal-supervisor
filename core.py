@@ -602,7 +602,8 @@ class GoalSupervisor:
                     "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)).fetchone()
                 diag = db.execute(
                     "SELECT d.visible_report_chars,d.report_truncated,d.scope_hash,c.at_utc,c.verdict,"
-                    "d.no_tool_rejections,d.budget_index,d.max_identical_tool_calls,d.repeated_tool_sets "
+                    "d.no_tool_rejections,d.budget_index,d.max_identical_tool_calls,d.repeated_tool_sets,"
+                    "d.delegate_input_errors,d.browser_errors "
                     "FROM cycles c JOIN cycle_diagnostics d ON d.cycle_id=c.id "
                     "WHERE c.session_id=? AND c.id=(SELECT MAX(id) FROM cycles WHERE session_id=?)",
                     (session, session)).fetchone()
@@ -627,6 +628,19 @@ class GoalSupervisor:
                              "arguments and results recurred. Polling and legitimate independent checks "
                              "can repeat; do not infer failure. If the same check is redundant, change "
                              "the diagnostic method or address the missing criterion instead.")
+            if (diag and diag[2] == scope and diag[4] == "continue" and _recent_timestamp(diag[3])
+                    and diag[6] is not None and entry.get("turns_used") == diag[6] + 1):
+                if diag[9] >= 2:
+                    parts.append("[Goal supervisor: repeated delegation input failures] Pass tasks as "
+                                 "an actual JSON array of task objects, not a serialized JSON string. "
+                                 "Use a valid object for output_schema when required. If structured output "
+                                 "is optional, simplify or omit it; do not silently relax a required contract.")
+                if diag[10] >= 2:
+                    parts.append("[Goal supervisor: browser verification risk] Repeated browser errors "
+                                 "were observed, not proof of a rendering defect. Confirm target URL and "
+                                 "visibility, recover a stale tab with ensure_real_tab, then verify actual "
+                                 "scroll/pointer state before a fresh capture. If capture and DOM disagree, "
+                                 "test independently; do not claim an unobserved interaction worked.")
             if (row and row[0] == scope and row[2] == "continue"
                     and _recent_timestamp(row[3])):
                 if row[1] >= 3:
@@ -803,7 +817,7 @@ class GoalSupervisor:
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             diagnostics_columns = {row[1] for row in db.execute("PRAGMA table_info(cycle_diagnostics)")}
             if (version < 1 or not required.issubset(present)
-                    or not {"no_tool_rejections", "repeated_tool_sets"}.issubset(diagnostics_columns)):
+                    or not {"no_tool_rejections", "repeated_tool_sets", "browser_errors"}.issubset(diagnostics_columns)):
                 db.execute("""
                     CREATE TABLE IF NOT EXISTS cycles (
                         id INTEGER PRIMARY KEY,
@@ -1041,6 +1055,8 @@ class GoalSupervisor:
                     todo_replay=replay_repeated >= 2 and todo_repeated == 0,
                     report_truncated=truncated, no_tool_rejections=no_tool_rejections,
                     max_identical=max_identical, repeated_sets=repeated_sets,
+                    delegate_input_errors=state["observation"].tools.delegate_input_errors,
+                    browser_errors=state["observation"].tools.browser_errors,
                 )
                 if cycle_id % _PRUNE_EVERY == 0:
                     db.execute("DELETE FROM cycles WHERE id NOT IN "

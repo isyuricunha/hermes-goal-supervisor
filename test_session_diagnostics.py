@@ -102,3 +102,28 @@ class SessionDiagnosticsTests(unittest.TestCase):
         self.assertFalse(obs.summary()[2])
         self.assertEqual(fingerprint("x"*20000,max_chars=1000),"")
         self.assertEqual(fingerprint({"x":float("nan")},max_chars=1000),"")
+
+    def test_known_delegate_error_and_browser_failure_are_separate_observations(self):
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            turn="observed"
+            fixture.s.on_turn_start(session_id="s",turn_id=turn,user_message=fixture.message())
+            for _ in range(2):
+                fixture.s.on_tool(session_id="s",turn_id=turn,tool_name="delegate_task",status="error",
+                    args={"tasks":"[invalid"},result='{"error":"tasks must be a JSON array of task objects; invalid"}\n[Tool loop warning: same_tool_failure_warning]')
+                fixture.s.on_tool(session_id="s",turn_id=turn,tool_name="browser_exec",status="error",
+                    args={"code":"check"},result='{"error":"stale tab"}')
+            fixture.s.on_tool(session_id="s",turn_id=turn,tool_name="browser_exec",status="ok",
+                args={"code":"check"},result='{"output":"visible"}')
+            report="Need independent verification"
+            fixture.s.on_turn_end(session_id="s",turn_id=turn,assistant_response=report)
+            fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],report))
+            fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            fixture.goal.update(last_verdict="continue",last_reason="Need evidence",last_turn_at=time.time(),turns_used=1);fixture.save()
+            with transaction(fixture.path) as db:
+                self.assertEqual(db.execute("select delegate_input_errors,browser_calls,browser_errors from cycle_diagnostics").fetchone(),(2,3,2))
+            hint=fixture.advice()["context"]
+            self.assertIn("actual JSON array",hint)
+            self.assertIn("ensure_real_tab",hint)
+            self.assertIn("do not claim an unobserved interaction",hint)
+        finally:fixture.doCleanups()

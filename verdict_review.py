@@ -55,7 +55,8 @@ def metadata(raw):
 
 def audit(db, cycle_id, verdict, checks, scope, reason_present, wait_target, stall=False,
           contract_flags=(), todo_stall=False, todo_replay=False, report_truncated=False,
-          no_tool_rejections=0, max_identical=0, repeated_sets=0):
+          no_tool_rejections=0, max_identical=0, repeated_sets=0,
+          delegate_input_errors=0, browser_errors=0):
     """Flag observable gaps, never assert a false-positive criterion failure."""
     flags = []
     assessment = "normal"
@@ -119,6 +120,10 @@ def audit(db, cycle_id, verdict, checks, scope, reason_present, wait_target, sta
         flag("judge_verdict_unparsed")
     if report_truncated:
         flag("judge_report_truncated")
+    if delegate_input_errors >= 2:
+        flag("repeated_delegate_input_error", "review")
+    if browser_errors >= 2:
+        flag("repeated_browser_error", "review")
     for code in contract_flags:
         flag(code, "review")
     db.execute(

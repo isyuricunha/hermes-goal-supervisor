@@ -48,12 +48,37 @@ def fingerprint(value, *, max_chars):
         return ""
 
 
+def native_error(result):
+    """Inspect a bounded leading native result object, including warning trailers."""
+    if isinstance(result,str) and len(result)<=65536:
+        try:
+            result,_=json.JSONDecoder().raw_decode(result.lstrip())
+        except (ValueError,TypeError,RecursionError):
+            return ""
+    if not isinstance(result,dict):
+        return ""
+    error=result.get("error")
+    return error[:1024] if isinstance(error,str) else ""
+
+
 @dataclass
 class ToolObservations:
     counts: dict[str,int] = field(default_factory=dict)
     complete: bool = True
+    delegate_input_errors: int = 0
+    browser_calls: int = 0
+    browser_errors: int = 0
 
     def observe(self, name, args, result, outcome):
+        if name == "delegate_task":
+            error = native_error(result)
+            if error.startswith(("tasks must be a JSON array of task objects",
+                                 "output_schema must be", "Invalid output_schema")):
+                self.delegate_input_errors += 1
+        if name == "browser_exec":
+            self.browser_calls += 1
+            if outcome in {"error", "blocked", "cancelled"} or native_error(result):
+                self.browser_errors += 1
         if not isinstance(name, str) or not name or name in _EXCLUDED:
             self.complete = False
             return

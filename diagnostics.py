@@ -26,7 +26,10 @@ CREATE TABLE IF NOT EXISTS cycle_diagnostics (
     tool_set_hash TEXT NOT NULL DEFAULT '',
     duplicate_tool_calls INTEGER NOT NULL DEFAULT 0,
     max_identical_tool_calls INTEGER NOT NULL DEFAULT 0,
-    repeated_tool_sets INTEGER NOT NULL DEFAULT 0
+    repeated_tool_sets INTEGER NOT NULL DEFAULT 0,
+    delegate_input_errors INTEGER NOT NULL DEFAULT 0,
+    browser_calls INTEGER NOT NULL DEFAULT 0,
+    browser_errors INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -87,6 +90,9 @@ def initialize(db):
         ("duplicate_tool_calls", "INTEGER NOT NULL DEFAULT 0"),
         ("max_identical_tool_calls", "INTEGER NOT NULL DEFAULT 0"),
         ("repeated_tool_sets", "INTEGER NOT NULL DEFAULT 0"),
+        ("delegate_input_errors", "INTEGER NOT NULL DEFAULT 0"),
+        ("browser_calls", "INTEGER NOT NULL DEFAULT 0"),
+        ("browser_errors", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if name not in columns:
             db.execute(f"ALTER TABLE cycle_diagnostics ADD COLUMN {name} {declaration}")
@@ -122,11 +128,13 @@ def record(db, cycle_id, scope, report, observation, calls, verdict, previous_re
     db.execute("""INSERT INTO cycle_diagnostics(
         cycle_id,scope_hash,visible_report_chars,report_truncated,turn_observed,
         budget_index,full_report_chars,no_tool_rejections,tool_set_hash,
-        duplicate_tool_calls,max_identical_tool_calls,repeated_tool_sets)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        duplicate_tool_calls,max_identical_tool_calls,repeated_tool_sets,
+        delegate_input_errors,browser_calls,browser_errors)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (cycle_id,scope,visible,int(truncated),int(matched),budget,
          observation.final_chars if matched else None,streak,set_hash,
-         duplicates,maximum,repeated_sets))
+         duplicates,maximum,repeated_sets,observation.tools.delegate_input_errors,
+         observation.tools.browser_calls,observation.tools.browser_errors))
     return truncated, streak, maximum, repeated_sets
 
 
