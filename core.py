@@ -40,6 +40,7 @@ _MAX_TOOL_EVENT_IDS = 256
 _MAX_CYCLES = 5000
 _MAX_ATTEMPTS = 3000
 _MAX_PENDING = 512
+_PENDING_TTL_SECONDS = 900
 _PRUNE_EVERY = 100
 
 
@@ -339,6 +340,10 @@ class GoalSupervisor:
             # post-turn judge has no parent turn identity.
             if isinstance(request_id, str) and request_id:
                 request_key = (key[0], request_id)
+                now = time.monotonic()
+                for expired in [k for k, value in self._pending.items()
+                                if value is not None and now - value[9] > _PENDING_TTL_SECONDS]:
+                    self._pending.pop(expired, None)
                 if request_key not in self._pending and len(self._pending) >= _MAX_PENDING:
                     self._pending.pop(next(iter(self._pending)))
                 existing = self._pending.get(request_key)
@@ -353,7 +358,7 @@ class GoalSupervisor:
                         key, goal_hash, response_hash,
                         list(state["pending_criteria"]), state["pending_report"],
                         state["pending_scope"], state["progress_scope"],
-                        kwargs.get("retry_count"), kwargs.get("started_at"),
+                        kwargs.get("retry_count"), kwargs.get("started_at"), now,
                     )
 
     def after_auxiliary(self, **kwargs) -> None:
@@ -369,6 +374,9 @@ class GoalSupervisor:
                 if pending is None:
                     self._pending.pop(request_key)
                     return  # Explicit session identity cannot resolve an ambiguous request.
+                if time.monotonic() - pending[9] > _PENDING_TTL_SECONDS:
+                    self._pending.pop(request_key)
+                    return
                 for index, field in ((7, "retry_count"), (8, "started_at")):
                     if pending[index] is not None and kwargs.get(field) is not None and pending[index] != kwargs[field]:
                         return  # Late reply for a different physical attempt.

@@ -330,3 +330,16 @@ class AuditRegressions(unittest.TestCase):
             self.assertFalse(path.exists())
             s.after_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",retry_count=1,response={"assistant_message":{"content":'{"verdict":"continue"}'}})
             with sqlite3.connect(path) as db:self.assertEqual(db.execute("select verdict from cycles").fetchone(),("continue",))
+
+    def test_expired_judge_snapshot_is_not_attributed_to_session(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            with patch("core.time.monotonic",return_value=100):
+                s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",request_messages=judge_input())
+            with patch("core.time.monotonic",return_value=1001):
+                s.after_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            self.assertFalse(path.exists())
+            self.assertEqual(s._pending,{})
