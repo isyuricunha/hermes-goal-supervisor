@@ -736,8 +736,9 @@ class GoalSupervisor:
         db = self._connect()
         try:
             previous = db.execute(
-                "SELECT goal_hash,response_hash,verdict,tool_calls,repeated_idle_cycles "
-                "FROM cycles WHERE session_id=? ORDER BY id DESC LIMIT 1", (session,)
+                "SELECT c.goal_hash,c.response_hash,c.verdict,c.tool_calls,c.repeated_idle_cycles,"
+                "c.at_utc,p.scope_hash FROM cycles c LEFT JOIN cycle_progress p ON c.id=p.cycle_id "
+                "WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1", (session,)
             ).fetchone()
             calls = state["tool_calls"]
             goal_hash = state["pending_goal"]
@@ -754,7 +755,9 @@ class GoalSupervisor:
                     and goal_hash and reply_hash):
                 repeated = 1
                 if (previous and previous[0] == goal_hash and previous[1] == reply_hash
-                        and previous[2] == "continue" and previous[3] == 0):
+                        and previous[2] == "continue" and previous[3] == 0
+                        and (previous[6] or "") == state["progress_scope"]
+                        and 0 <= (datetime.now(timezone.utc) - datetime.fromisoformat(previous[5])).total_seconds() <= 900):
                     repeated = previous[4] + 1
             # Separate TODO-only stagnation from the legacy exact idle detector.
             # Require a matching full active goal, stable snapshots throughout each

@@ -181,3 +181,19 @@ class AuditRegressions(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select count(*) from contract_checks").fetchone(),(0,))
                 self.assertEqual(db.execute("select verdict from cycles").fetchone(),("done",))
+
+    def test_idle_repetition_resets_after_long_gap(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db"
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            def cycle():
+                s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input())
+                s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            s.on_tool(session_id="s",tool_name="terminal",status="ok");cycle();cycle();cycle()
+            with sqlite3.connect(path) as db:
+                db.execute("update cycles set at_utc='2000-01-01T00:00:00+00:00'")
+            cycle()
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select repeated_idle_cycles from cycles order by id desc limit 1").fetchone(),(1,))
