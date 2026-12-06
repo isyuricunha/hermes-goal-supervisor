@@ -394,3 +394,21 @@ class AuditRegressions(unittest.TestCase):
             with self.assertRaises(sqlite3.ProgrammingError):db.execute("select 1")
             with transaction(path) as other:
                 self.assertEqual(other.execute("select value from records").fetchone(),("ok",))
+
+    def test_inflight_judge_does_not_consume_newer_tool_activity(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            s.on_turn_start(session_id="s",turn_id="old")
+            s.on_tool(session_id="s",turn_id="old",tool_name="terminal",status="ok")
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="old",request_messages=judge_input())
+            s.on_turn_start(session_id="s",turn_id="new")
+            s.on_tool(session_id="s",turn_id="new",tool_name="read_file",status="ok")
+            s.after_auxiliary(aux_task="goal_judge",api_request_id="old",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            self.assertFalse(path.exists())
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="new",request_messages=judge_input())
+            s.after_auxiliary(aux_task="goal_judge",api_request_id="new",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with transaction(path) as db:
+                self.assertEqual(db.execute("select verdict,tool_calls from cycles").fetchone(),("continue",1))
+                self.assertEqual(db.execute("select label from receipts").fetchone(),("read_file",))

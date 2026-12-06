@@ -169,7 +169,7 @@ class GoalSupervisor:
                 "pending_criteria": [], "pending_report": "", "pending_scope": "",
                 "todo_only": True, "todo_state": "", "todo_changed": False,
                 "todo_calls": 0, "todo_unknown": False,
-                "progress_scope": "", "active_turn_id": "",
+                "progress_scope": "", "active_turn_id": "", "activity_epoch": 0,
             }
         return self._sessions[key]
 
@@ -189,6 +189,7 @@ class GoalSupervisor:
                 if len(state["tool_event_ids"]) < _MAX_TOOL_EVENT_IDS:
                     state["tool_event_ids"].add(event_id)
             state["tool_calls"] += 1
+            state["activity_epoch"] += 1
             name = kwargs.get("tool_name")
             if isinstance(name, str) and len(state["names"]) < _MAX_TOOL_NAMES:
                 state["names"].add(name)
@@ -361,6 +362,7 @@ class GoalSupervisor:
                         list(state["pending_criteria"]), state["pending_report"],
                         state["pending_scope"], state["progress_scope"],
                         kwargs.get("retry_count"), kwargs.get("started_at"), now,
+                        state["active_turn_id"], state["activity_epoch"],
                     )
 
     def after_auxiliary(self, **kwargs) -> None:
@@ -393,6 +395,9 @@ class GoalSupervisor:
                 return
             state = self._state(key)
             if pending:
+                if (state["active_turn_id"] != pending[10]
+                        or state["activity_epoch"] != pending[11]):
+                    return  # A newer turn or tool observation superseded this snapshot.
                 state["pending_goal"] = pending[1]
                 state["pending_response"] = pending[2]
                 state["pending_criteria"] = pending[3]
@@ -430,6 +435,7 @@ class GoalSupervisor:
                 kwargs.get("api_duration"), native_gates, checks,
                 state["pending_scope"], reason_present, wait_target,
             )
+            state["activity_epoch"] += 1
             state.update(tool_calls=0, tool_failures=0, names=set(), tool_event_ids=set(), receipts=[],
                          references=[], pending_goal="", pending_response="",
                          pending_criteria=[], pending_report="", pending_scope="",
@@ -548,6 +554,7 @@ class GoalSupervisor:
             with self._lock:
                 state = self._state(key)
                 if state["active_turn_id"] != turn_id:
+                    state["activity_epoch"] += 1
                     state.update(active_turn_id=turn_id, tool_calls=0, tool_failures=0,
                                  names=set(), tool_event_ids=set(), receipts=[], references=[],
                                  todo_only=True, todo_state="", todo_changed=False,
