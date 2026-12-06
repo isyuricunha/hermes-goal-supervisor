@@ -459,3 +459,17 @@ class AuditRegressions(unittest.TestCase):
                 db.executemany("insert into state_meta values(?,?)",[(f"goal:{i}",'{"status":"done","goal":"old"}') for i in range(2010)])
                 db.execute("insert into state_meta values(?,?)",("goal:active",'{"status":"active","goal":"Ship the project"}'))
             self.assertEqual(s._resolve_goal_session(judge_input()),(d,"active"))
+
+    def test_todo_replay_is_visible_in_verdict_audit_flags(self):
+        from test_progress import ProgressTests
+        fixture=ProgressTests();fixture.setUp()
+        try:
+            for _ in range(2):
+                fixture.tool(name="terminal")
+                for i in range(5):fixture.tool(revision=i)
+                fixture.cycle()
+            with transaction(fixture.path) as db:
+                assessment,flags=db.execute("select assessment,flags_json from verdict_audits order by cycle_id desc limit 1").fetchone()
+                self.assertEqual(assessment,"review")
+                self.assertIn("repeated_todo_replay",json.loads(flags))
+        finally:fixture.doCleanups()

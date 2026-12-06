@@ -53,7 +53,8 @@ def metadata(raw):
                 pass
     return present, "none"
 
-def audit(db, cycle_id, verdict, checks, scope, reason_present, wait_target, stall=False, contract_flags=()):
+def audit(db, cycle_id, verdict, checks, scope, reason_present, wait_target, stall=False,
+          contract_flags=(), todo_stall=False, todo_replay=False):
     """Flag observable gaps, never assert a false-positive criterion failure."""
     flags = []
     assessment = "normal"
@@ -102,8 +103,13 @@ def audit(db, cycle_id, verdict, checks, scope, reason_present, wait_target, sta
         flag("blocked_reason_missing", "review")
     elif verdict == "wait" and wait_target == "none":
         flag("wait_target_missing", "review")
-    elif verdict == "continue" and stall:
-        flag("possible_idle_stagnation", "review")
+    elif verdict == "continue":
+        if stall:
+            flag("possible_idle_stagnation", "review")
+        if todo_stall:
+            flag("possible_todo_only_stagnation", "review")
+        if todo_replay:
+            flag("repeated_todo_replay", "review")
     elif verdict not in ("done", "blocked", "wait", "continue"):
         flag("judge_verdict_unparsed")
     for code in contract_flags:

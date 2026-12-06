@@ -940,6 +940,8 @@ class GoalSupervisor:
                     db, cycle_id, verdict, checks or [], scope_hash,
                     reason_present, wait_target, repeated >= 3,
                     contract_flags=contract_quality_flags(state["pending_criteria"]) if scope_hash else (),
+                    todo_stall=todo_repeated >= 3,
+                    todo_replay=replay_repeated >= 2 and todo_repeated == 0,
                 )
                 if cycle_id % _PRUNE_EVERY == 0:
                     db.execute("DELETE FROM cycles WHERE id NOT IN "
