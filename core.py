@@ -465,33 +465,35 @@ class GoalSupervisor:
                 if pending:
                     self._clear_pending_state(state)
                 return  # Observer received an unconsumed stream, not a final judge reply.
-            judge_text = _response_content(response)
-            verdict = _parse_verdict(judge_text)
-            reason_present, wait_target = review_metadata(judge_text)
-            current_criteria, current_scope = self._contract_bundle(key[1], state["pending_goal"])
-            if state["pending_scope"] != current_scope:
-                state["pending_criteria"] = []
-                state["pending_scope"] = ""
-                native_gates = []
-            else:
-                native_gates = self._native_gate_evidence(key[1])
-            checks = evaluate(
-                state["pending_criteria"], state["pending_report"], state["references"]
-            )
-            if state["tool_calls"] > len(state["receipts"]):
-                for criterion in checks:
-                    criterion["_sampled"] = True
-            self._record_cycle(
-                key[1], state, verdict, kwargs.get("provider"), kwargs.get("model"),
-                kwargs.get("api_duration"), native_gates, checks,
-                state["pending_scope"], reason_present, wait_target,
-            )
-            state["activity_epoch"] += 1
-            state.update(tool_calls=0, tool_failures=0, names=set(), tool_event_ids=set(), receipts=[],
-                         references=[], pending_goal="", pending_response="",
-                         pending_criteria=[], pending_report="", pending_scope="",
-                         todo_only=True, todo_state="", todo_changed=False, progress_scope="",
-                         todo_calls=0, todo_unknown=False)
+            try:
+                judge_text = _response_content(response)
+                verdict = _parse_verdict(judge_text)
+                reason_present, wait_target = review_metadata(judge_text)
+                current_criteria, current_scope = self._contract_bundle(key[1], state["pending_goal"])
+                if state["pending_scope"] != current_scope:
+                    state["pending_criteria"] = []
+                    state["pending_scope"] = ""
+                    native_gates = []
+                else:
+                    native_gates = self._native_gate_evidence(key[1])
+                checks = evaluate(
+                    state["pending_criteria"], state["pending_report"], state["references"]
+                )
+                if state["tool_calls"] > len(state["receipts"]):
+                    for criterion in checks:
+                        criterion["_sampled"] = True
+                self._record_cycle(
+                    key[1], state, verdict, kwargs.get("provider"), kwargs.get("model"),
+                    kwargs.get("api_duration"), native_gates, checks,
+                    state["pending_scope"], reason_present, wait_target,
+                )
+            finally:
+                state["activity_epoch"] += 1
+                state.update(tool_calls=0, tool_failures=0, names=set(), tool_event_ids=set(), receipts=[],
+                             references=[], pending_goal="", pending_response="",
+                             pending_criteria=[], pending_report="", pending_scope="",
+                             todo_only=True, todo_state="", todo_changed=False, progress_scope="",
+                             todo_calls=0, todo_unknown=False)
 
     def _contract_quality_advice(self, key: tuple[str, str]) -> dict | None:
         """Advise once per active contract scope; do not mutate goal state."""

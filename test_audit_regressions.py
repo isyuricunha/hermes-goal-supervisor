@@ -545,3 +545,18 @@ class AuditRegressions(unittest.TestCase):
         checks=evaluate([("verification",0,path)],path,[{"arg_refs":args,"output_refs":outputs,"outcome":"ok","sampled":partial}])
         self.assertTrue(checks[0]["_sampled"])
         self.assertEqual(checks[0]["correlated_hits"],0)
+
+    def test_failed_cycle_does_not_keep_consumed_raw_report_or_tool_activity(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            s=GoalSupervisor(lambda:sqlite3.connect(Path(d)/"events.db"),lambda:d)
+            s.on_tool(session_id="s",tool_name="terminal",status="ok")
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(response="private transient report"))
+            with patch.object(s,"_record_cycle",side_effect=sqlite3.OperationalError("fixture")),self.assertRaises(sqlite3.OperationalError):
+                s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            state=s._sessions[(d,"s")]
+            self.assertEqual(state["pending_report"],"")
+            self.assertEqual(state["tool_calls"],0)
+            self.assertEqual(state["references"],[])
