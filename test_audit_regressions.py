@@ -318,3 +318,15 @@ class AuditRegressions(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(1,))
                 self.assertEqual(db.execute("select label from receipts").fetchone(),("read_file",))
+
+    def test_late_retry_reply_does_not_consume_new_attempt(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            for attempt in (0,1):
+                s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",retry_count=attempt,request_messages=judge_input())
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",retry_count=0,response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            self.assertFalse(path.exists())
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",retry_count=1,response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with sqlite3.connect(path) as db:self.assertEqual(db.execute("select verdict from cycles").fetchone(),("continue",))

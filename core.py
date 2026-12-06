@@ -353,6 +353,7 @@ class GoalSupervisor:
                         key, goal_hash, response_hash,
                         list(state["pending_criteria"]), state["pending_report"],
                         state["pending_scope"], state["progress_scope"],
+                        kwargs.get("retry_count"), kwargs.get("started_at"),
                     )
 
     def after_auxiliary(self, **kwargs) -> None:
@@ -364,9 +365,14 @@ class GoalSupervisor:
                 request_key = (str(self._profile_factory()), request_id)
                 if request_key not in self._pending:
                     return  # Missing, expired or previously consumed request.
-                pending = self._pending.pop(request_key)
+                pending = self._pending[request_key]
                 if pending is None:
+                    self._pending.pop(request_key)
                     return  # Explicit session identity cannot resolve an ambiguous request.
+                for index, field in ((7, "retry_count"), (8, "started_at")):
+                    if pending[index] is not None and kwargs.get(field) is not None and pending[index] != kwargs[field]:
+                        return  # Late reply for a different physical attempt.
+                self._pending.pop(request_key)
             else:
                 pending = None
             explicit_key = self._key(kwargs)
