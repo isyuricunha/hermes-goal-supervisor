@@ -140,11 +140,18 @@ def _native_prompt_sections(messages: Any) -> tuple[str, str]:
     if report_start < 0:
         return "", ""
     report = user_text[report_start + len(marker):]
-    end_positions = [report.find(boundary) for boundary in _RESPONSE_BOUNDARIES]
-    end_positions = [index for index in end_positions if index >= 0]
-    if not end_positions:
-        return "", ""  # Native judge always appends a Current time section.
-    report = report[:min(end_positions)]
+    # The native Current time footer comes after the entire response and
+    # optional background block. A report may itself quote that heading.
+    footer = report.rfind("\n\nCurrent time:")
+    if footer < 0:
+        return "", ""
+    report = report[:footer]
+    # Only the exact native background/delegation headings mark an appended
+    # block. Preserve report paragraphs and earlier Current time quotations.
+    positions = [report.rfind(boundary) for boundary in _RESPONSE_BOUNDARIES[:2]]
+    positions = [index for index in positions if index >= 0]
+    if positions:
+        report = report[:min(positions)]
     return goal, report
 
 

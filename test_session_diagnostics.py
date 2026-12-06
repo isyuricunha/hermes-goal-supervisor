@@ -262,3 +262,8 @@ class SessionDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(db.execute("select browser_errors,turn_observed from cycle_diagnostics").fetchone(),(0,0))
                 self.assertNotIn("repeated_browser_error",db.execute("select flags_json from verdict_audits").fetchone()[0])
         finally:fixture.doCleanups()
+
+    def test_report_can_quote_current_time_heading_without_false_truncation(self):
+        from core import _native_prompt_sections
+        report="Actual output\n\nCurrent time: 12:00 in the artifact\n\nFurther test evidence"
+        self.assertEqual(_native_prompt_sections(judge_input("Verify report",report)),("Verify report",report))
