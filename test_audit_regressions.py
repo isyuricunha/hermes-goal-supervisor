@@ -575,3 +575,17 @@ class AuditRegressions(unittest.TestCase):
             with patch.dict("os.environ",{"HERMES_HOME":d}),redirect_stdout(output):
                 self.assertEqual(main([]),0)
             self.assertIn("session=profile",output.getvalue())
+
+    def test_report_handles_corrupt_audit_metadata_without_disclosing_raw_value(self):
+        from core import GoalSupervisor
+        from report import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            with transaction(path) as db:db.execute("update verdict_audits set flags_json=?",(json.dumps(["raw private content with spaces"]),))
+            output=StringIO()
+            with redirect_stdout(output):self.assertEqual(main([str(path)]),0)
+            self.assertIn("audit_metadata_unavailable",output.getvalue())
+            self.assertNotIn("raw private content",output.getvalue())

@@ -194,7 +194,12 @@ def main(argv=None) -> int:
                 if audit_row:
                     level, codes, matched, last_ok, regressions, reason, wait = audit_row
                     import json
-                    flags = json.loads(codes)
+                    try:
+                        flags = json.loads(codes)
+                        if not isinstance(flags, list) or not all(isinstance(flag, str) and flag.isidentifier() and len(flag) <= 80 for flag in flags):
+                            raise ValueError("invalid audit codes")
+                    except (TypeError, ValueError, RecursionError):
+                        flags = ["audit_metadata_unavailable"]
                     print(f"  Judge audit: {level}; signals={','.join(flags) or 'none'}")
                     if verdict == "done":
                         print(f"    historical_matched_refs={matched} "
