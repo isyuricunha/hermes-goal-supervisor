@@ -424,3 +424,19 @@ class AuditRegressions(unittest.TestCase):
             s.after_auxiliary(aux_task="goal_judge",api_request_id="request",error="provider failed")
             self.assertEqual(state["pending_report"],"")
             self.assertEqual(s._pending,{})
+
+    def test_database_recreation_recovers_schema_without_plugin_reload(self):
+        from core import GoalSupervisor
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            def cycle():
+                s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            cycle()
+            with transaction(path) as db:self.assertEqual(db.execute("pragma user_version").fetchone(),(1,))
+            path.unlink()
+            cycle()
+            with transaction(path) as db:
+                self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(1,))
+                db.execute("pragma user_version=99")
+            with self.assertRaises(sqlite3.DatabaseError):cycle()
+            with transaction(path) as db:self.assertEqual(db.execute("pragma user_version").fetchone(),(99,))

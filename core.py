@@ -146,7 +146,6 @@ class GoalSupervisor:
         self._lock = threading.RLock()
         self._sessions: dict[tuple[str, str], dict] = {}
         self._pending: dict[tuple[str, str], tuple | None] = {}
-        self._initialized: set[str] = set()
         self._nudged_cycles: dict[tuple[str, str], tuple[int, float]] = {}
         self._contract_warned: dict[tuple[str, str], str] = {}
         self._feedback_seen: dict[tuple[str, str], tuple] = {}
@@ -685,86 +684,95 @@ class GoalSupervisor:
 
     def _connect(self):
         db = self._db_factory()
-        profile = str(self._profile_factory())
-        if profile not in self._initialized:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS cycles (
-                    id INTEGER PRIMARY KEY,
-                    at_utc TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    goal_hash TEXT NOT NULL,
-                    response_hash TEXT NOT NULL,
-                    verdict TEXT NOT NULL,
-                    provider TEXT NOT NULL,
-                    model TEXT NOT NULL,
-                    duration_ms INTEGER,
-                    tool_calls INTEGER NOT NULL,
-                    tool_failures INTEGER NOT NULL,
-                    distinct_tools INTEGER NOT NULL,
-                    repeated_idle_cycles INTEGER NOT NULL,
-                    possible_stall INTEGER NOT NULL
-                )
-            """)
-            db.execute("CREATE INDEX IF NOT EXISTS cycles_session_id ON cycles(session_id, id)")
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS attempts (
-                    id INTEGER PRIMARY KEY,
-                    at_utc TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    outcome TEXT NOT NULL,
-                    provider TEXT NOT NULL,
-                    model TEXT NOT NULL
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS evidence (
+        try:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > 1:
+                raise sqlite3.DatabaseError("unsupported goal-supervisor schema version")
+            required = {"cycles", "attempts", "evidence", "receipts", "contract_checks",
+                        "cycle_progress", "criterion_ref_state", "criterion_history", "verdict_audits"}
+            present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if version < 1 or not required.issubset(present):
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS cycles (
+                        id INTEGER PRIMARY KEY,
+                        at_utc TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        goal_hash TEXT NOT NULL,
+                        response_hash TEXT NOT NULL,
+                        verdict TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        duration_ms INTEGER,
+                        tool_calls INTEGER NOT NULL,
+                        tool_failures INTEGER NOT NULL,
+                        distinct_tools INTEGER NOT NULL,
+                        repeated_idle_cycles INTEGER NOT NULL,
+                        possible_stall INTEGER NOT NULL
+                    )
+                """)
+                db.execute("CREATE INDEX IF NOT EXISTS cycles_session_id ON cycles(session_id, id)")
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS attempts (
+                        id INTEGER PRIMARY KEY,
+                        at_utc TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        model TEXT NOT NULL
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS evidence (
+                        cycle_id INTEGER PRIMARY KEY,
+                        reported INTEGER NOT NULL,
+                        tool_ok INTEGER NOT NULL,
+                        tool_error INTEGER NOT NULL,
+                        tool_unknown INTEGER NOT NULL,
+                        receipts_capped INTEGER NOT NULL,
+                        native_gate_total INTEGER NOT NULL,
+                        native_gate_passed INTEGER NOT NULL
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS receipts (
+                        cycle_id INTEGER NOT NULL,
+                        source TEXT NOT NULL,
+                        label TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        fingerprint TEXT NOT NULL
+                    )
+                """)
+                db.execute("CREATE INDEX IF NOT EXISTS receipts_cycle_id ON receipts(cycle_id)")
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS contract_checks (
+                        cycle_id INTEGER NOT NULL,
+                        field TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        criterion_hash TEXT NOT NULL,
+                        references_count INTEGER NOT NULL,
+                        report_hits INTEGER NOT NULL,
+                        tool_arg_hits INTEGER NOT NULL,
+                        tool_output_hits INTEGER NOT NULL,
+                        correlated_hits INTEGER NOT NULL,
+                        assessment TEXT NOT NULL,
+                        PRIMARY KEY (cycle_id, field, position)
+                    )
+                """)
+                db.execute("""CREATE TABLE IF NOT EXISTS cycle_progress (
                     cycle_id INTEGER PRIMARY KEY,
-                    reported INTEGER NOT NULL,
-                    tool_ok INTEGER NOT NULL,
-                    tool_error INTEGER NOT NULL,
-                    tool_unknown INTEGER NOT NULL,
-                    receipts_capped INTEGER NOT NULL,
-                    native_gate_total INTEGER NOT NULL,
-                    native_gate_passed INTEGER NOT NULL
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS receipts (
-                    cycle_id INTEGER NOT NULL,
-                    source TEXT NOT NULL,
-                    label TEXT NOT NULL,
-                    outcome TEXT NOT NULL,
-                    fingerprint TEXT NOT NULL
-                )
-            """)
-            db.execute("CREATE INDEX IF NOT EXISTS receipts_cycle_id ON receipts(cycle_id)")
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS contract_checks (
-                    cycle_id INTEGER NOT NULL,
-                    field TEXT NOT NULL,
-                    position INTEGER NOT NULL,
-                    criterion_hash TEXT NOT NULL,
-                    references_count INTEGER NOT NULL,
-                    report_hits INTEGER NOT NULL,
-                    tool_arg_hits INTEGER NOT NULL,
-                    tool_output_hits INTEGER NOT NULL,
-                    correlated_hits INTEGER NOT NULL,
-                    assessment TEXT NOT NULL,
-                    PRIMARY KEY (cycle_id, field, position)
-                )
-            """)
-            db.execute("""CREATE TABLE IF NOT EXISTS cycle_progress (
-                cycle_id INTEGER PRIMARY KEY,
-                scope_hash TEXT NOT NULL,
-                todo_hash TEXT NOT NULL,
-                repeated_todo_cycles INTEGER NOT NULL,
-                repeated_todo_replay_cycles INTEGER NOT NULL
-            )""")
-            init_history(db)
-            init_review(db)
-            db.commit()
-            self._initialized.add(profile)
-        return db
+                    scope_hash TEXT NOT NULL,
+                    todo_hash TEXT NOT NULL,
+                    repeated_todo_cycles INTEGER NOT NULL,
+                    repeated_todo_replay_cycles INTEGER NOT NULL
+                )""")
+                init_history(db)
+                init_review(db)
+                db.execute('PRAGMA user_version=1')
+                db.commit()
+            return db
+        except BaseException:
+            db.close()
+            raise
 
     @staticmethod
     def _bounded_str(value: Any, limit: int = 80) -> str:
