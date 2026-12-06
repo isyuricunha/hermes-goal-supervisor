@@ -560,3 +560,18 @@ class AuditRegressions(unittest.TestCase):
             self.assertEqual(state["pending_report"],"")
             self.assertEqual(state["tool_calls"],0)
             self.assertEqual(state["references"],[])
+
+    def test_report_honors_profile_home_environment(self):
+        from core import GoalSupervisor
+        from report import main
+        from unittest.mock import patch
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"plugin-data/goal-supervisor/data.db";path.parent.mkdir(parents=True)
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            s.after_auxiliary(aux_task="goal_judge",session_id="profile",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            output=StringIO()
+            with patch.dict("os.environ",{"HERMES_HOME":d}),redirect_stdout(output):
+                self.assertEqual(main([]),0)
+            self.assertIn("session=profile",output.getvalue())

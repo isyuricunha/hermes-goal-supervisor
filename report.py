@@ -11,6 +11,7 @@ from contextlib import closing
 import sqlite3
 import sys
 import argparse
+import os
 
 
 def _has_table(db, name):
@@ -35,8 +36,14 @@ def main(argv=None) -> int:
     parser.add_argument("--session", help="Exact native session ID")
     parser.add_argument("--limit", type=_limit, default=12)
     options = parser.parse_args(argv)
-    path = (options.path.expanduser() if options.path else
-            Path.home() / ".hermes" / "plugin-data" / "goal-supervisor" / "data.db")
+    configured = os.environ.get("HERMES_HOME")
+    if configured:
+        home = Path(configured).expanduser()
+    elif os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        home = Path(os.environ["LOCALAPPDATA"]) / "hermes"
+    else:
+        home = Path.home() / ".hermes"
+    path = options.path.expanduser() if options.path else home / "plugin-data" / "goal-supervisor" / "data.db"
     if not path.is_file():
         print("No judge observations yet (database not created).")
         return 0
