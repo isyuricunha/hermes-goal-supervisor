@@ -232,3 +232,18 @@ class AuditRegressions(unittest.TestCase):
                 self.assertEqual(main(),0)
             self.assertIn("1 judge cycles",output.getvalue())
             self.assertEqual([p.name for p in Path(d).iterdir()],[path.name])
+
+    def test_report_handles_empty_uninitialized_database(self):
+        from report import main
+        from unittest.mock import patch
+        from contextlib import redirect_stdout,closing
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"empty.db"
+            with closing(sqlite3.connect(path)) as db: pass
+            output=StringIO()
+            with patch("sys.argv",["report.py",str(path)]), redirect_stdout(output):
+                self.assertEqual(main(),0)
+            self.assertIn("schema not initialized",output.getvalue())
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("select count(*) from sqlite_master").fetchone(),(0,))

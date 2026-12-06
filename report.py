@@ -24,8 +24,13 @@ def main() -> int:
         print("No judge observations yet (database not created).")
         return 0
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")  # One coherent read snapshot across the report.
+        if not _has_table(db, "cycles"):
+            print("No judge observations yet (schema not initialized).")
+            return 0
         cycles = db.execute("SELECT COUNT(*) FROM cycles").fetchone()[0]
-        attempts = db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
+        attempts = (db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
+                    if _has_table(db, "attempts") else 0)
         evidence_available = _has_table(db, "evidence")
         receipt_available = _has_table(db, "receipts")
         contract_available = _has_table(db, "contract_checks")
