@@ -7,6 +7,8 @@ provides_hooks:
   - post_auxiliary_call
   - pre_llm_call
   - post_llm_call
+  - post_api_request
+  - api_request_error
 author: isyuricunha
 license: MIT
 kind: standalone

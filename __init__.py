@@ -52,6 +52,20 @@ def register(ctx):
         except Exception:
             logger.warning("goal-supervisor final turn observer failed", exc_info=True)
 
+    def api_success(**kwargs):
+        try:
+            supervisor.on_api_attempt("success", **kwargs)
+        except Exception:
+            logger.warning("goal-supervisor API success observer failed", exc_info=True)
+
+    def api_error(**kwargs):
+        try:
+            supervisor.on_api_attempt("error", **kwargs)
+        except Exception:
+            logger.warning("goal-supervisor API error observer failed", exc_info=True)
+
+    ctx.register_hook("post_api_request", api_success)
+    ctx.register_hook("api_request_error", api_error)
     ctx.register_hook("post_llm_call", turn_end_observer)
     ctx.register_hook("post_tool_call", tool_observer)
     ctx.register_hook("pre_auxiliary_call", before_judge)

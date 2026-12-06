@@ -693,6 +693,21 @@ class GoalSupervisor:
             parts.append(idle["context"])
         return {"context": "\n".join(parts)} if parts else None
 
+    def on_api_attempt(self, event: str, **kwargs) -> None:
+        """Count only identified main-loop API attempts of an observed goal turn."""
+        if event not in {"success", "error"}:
+            return
+        key = self._key(kwargs)
+        turn = kwargs.get("turn_id")
+        if key is None or not isinstance(turn,str) or not turn:
+            return
+        with self._lock:
+            state = self._sessions.get(key)
+            if state and state["active_turn_id"] == turn:
+                observation = state["observation"]
+                if observation.scope and observation.final_chars is None:
+                    observation.api.observe(event, kwargs)
+
     def on_turn_end(self, **kwargs) -> None:
         """Observe the final text length and digests, never retain its content."""
         key = self._key(kwargs)
@@ -814,7 +829,7 @@ class GoalSupervisor:
                 raise sqlite3.DatabaseError("unsupported goal-supervisor schema version")
             required = {"cycles", "attempts", "evidence", "receipts", "contract_checks",
                         "cycle_progress", "criterion_ref_state", "criterion_history", "verdict_audits",
-                        "cycle_diagnostics"}
+                        "cycle_diagnostics", "cycle_api_usage"}
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             diagnostics_columns = {row[1] for row in db.execute("PRAGMA table_info(cycle_diagnostics)")}
             if (version < 1 or not required.issubset(present)

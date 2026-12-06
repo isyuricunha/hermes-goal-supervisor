@@ -7,8 +7,10 @@ from typing import Any
 
 try:
     from .tool_observations import ToolObservations
+    from .api_observations import ApiObservations
 except ImportError:
     from tool_observations import ToolObservations
+    from api_observations import ApiObservations
 
 TRUNCATION_SUFFIX = "… [truncated]"
 NATIVE_REPORT_BUDGET = 4000
@@ -30,6 +32,19 @@ CREATE TABLE IF NOT EXISTS cycle_diagnostics (
     delegate_input_errors INTEGER NOT NULL DEFAULT 0,
     browser_calls INTEGER NOT NULL DEFAULT 0,
     browser_errors INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cycle_api_usage (
+    cycle_id INTEGER PRIMARY KEY,
+    api_successes INTEGER NOT NULL,
+    api_errors INTEGER NOT NULL,
+    http_503 INTEGER NOT NULL,
+    usage_reports INTEGER NOT NULL,
+    capped INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    reasoning_tokens INTEGER NOT NULL
 );
 """
 
@@ -59,6 +74,7 @@ class TurnObservation:
     final_hash: str = ""
     prefix_hash: str = ""
     tools: ToolObservations = field(default_factory=ToolObservations)
+    api: ApiObservations = field(default_factory=ApiObservations)
 
     def finish(self, text):
         if not isinstance(text, str) or not text or len(text) > 262144:
@@ -135,8 +151,12 @@ def record(db, cycle_id, scope, report, observation, calls, verdict, previous_re
          observation.final_chars if matched else None,streak,set_hash,
          duplicates,maximum,repeated_sets,observation.tools.delegate_input_errors,
          observation.tools.browser_calls,observation.tools.browser_errors))
+    if matched:
+        db.execute("INSERT INTO cycle_api_usage VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   (cycle_id,*observation.api.summary()))
     return truncated, streak, maximum, repeated_sets
 
 
 def prune(db):
     db.execute("DELETE FROM cycle_diagnostics WHERE cycle_id NOT IN (SELECT id FROM cycles)")
+    db.execute("DELETE FROM cycle_api_usage WHERE cycle_id NOT IN (SELECT id FROM cycles)")

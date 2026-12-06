@@ -150,3 +150,25 @@ class SessionDiagnosticsTests(unittest.TestCase):
             fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
             self.assertEqual(fixture.counts(),[1,2,3,1])
         finally:fixture.doCleanups()
+
+    def test_main_provider_overloads_are_not_tool_failures_or_judge_errors(self):
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            turn="api-turn"
+            fixture.s.on_turn_start(session_id="s",turn_id=turn,user_message=fixture.message())
+            usage={"input_tokens":100,"output_tokens":20,"cache_read_tokens":900,"cache_write_tokens":5,"reasoning_tokens":7}
+            failure=dict(session_id="s",turn_id=turn,api_request_id="req",api_call_count=1,retry_count=0,started_at=1,status_code=503,error={"message":"private"})
+            for _ in range(2):fixture.s.on_api_attempt("error",**failure)
+            fixture.s.on_api_attempt("success",session_id="s",turn_id=turn,api_request_id="req",api_call_count=2,started_at=2,usage=usage)
+            fixture.s.on_api_attempt("success",session_id="s",turn_id="other",api_request_id="late",usage=usage)
+            report="response"
+            fixture.s.on_turn_end(session_id="s",turn_id=turn,assistant_response=report)
+            fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],report))
+            fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with transaction(fixture.path) as db:
+                row=db.execute("select api_successes,api_errors,http_503,usage_reports,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens from cycle_api_usage").fetchone()
+                self.assertEqual(row,(1,1,1,1,100,20,900,5,7))
+                self.assertEqual(db.execute("select tool_failures from cycles").fetchone(),(0,))
+                self.assertEqual(db.execute("select count(*) from attempts").fetchone(),(0,))
+                self.assertNotIn("private"," ".join(db.iterdump()))
+        finally:fixture.doCleanups()
