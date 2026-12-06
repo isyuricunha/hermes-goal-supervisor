@@ -61,6 +61,9 @@ def main(argv=None) -> int:
         history_available = _has_table(db, "criterion_history")
         audit_available = _has_table(db, "verdict_audits")
         progress_available = _has_table(db, "cycle_progress")
+        diagnostics_available = _has_table(db, "cycle_diagnostics")
+        api_available = _has_table(db, "cycle_api_usage")
+        delegation_available = _has_table(db, "cycle_delegations")
         print(f"Goal-supervisor: {cycles} judge cycles; {attempts} failed provider attempts.")
         print("Tool execution and matching references are observations, not proof of goal completion.")
         rows = db.execute(
@@ -92,6 +95,53 @@ def main(argv=None) -> int:
                 if activity and activity[1] >= 2 and activity[0] == 0:
                     print(f"  Repeated TODO replay cycles: {activity[1]}; "
                           "other tools may have progressed; review redundant calls.")
+            if diagnostics_available:
+                diag = db.execute(
+                    "SELECT visible_report_chars,report_truncated,turn_observed,full_report_chars,"
+                    "no_tool_rejections,duplicate_tool_calls,max_identical_tool_calls,repeated_tool_sets,"
+                    "delegate_input_errors,browser_calls,browser_errors FROM cycle_diagnostics "
+                    "WHERE cycle_id=?", (cycle_id,)).fetchone()
+                if diag:
+                    visible,truncated,observed,full,no_tools,duplicates,maximum,sets,delegate_errors,browser,browser_errors = diag
+                    print(f"  Judge response: visible_chars={visible} "
+                          f"full_chars={full if full is not None else 'unknown'} "
+                          f"truncation_marker={bool(truncated)} matched_turn={bool(observed)}")
+                    print(f"  Rejected no-tool turns={no_tools}; exact duplicate calls={duplicates} "
+                          f"max_identical={maximum} repeated_complete_tool_sets={sets}")
+                    print(f"  Delegate input errors={delegate_errors}; "
+                          f"browser calls={browser} browser errors={browser_errors} "
+                          "(observed, not a semantic progress verdict)")
+                else:
+                    print("  Session diagnostics: legacy cycle (not observed).")
+            if api_available:
+                usage = db.execute(
+                    "SELECT api_successes,api_errors,http_503,usage_reports,capped,"
+                    "input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens "
+                    "FROM cycle_api_usage WHERE cycle_id=?", (cycle_id,)).fetchone()
+                if usage:
+                    successes,errors,overloads,reports,capped,input_tokens,output_tokens,reads,writes,reasoning=usage
+                    print(f"  Main API observations: success={successes} errors={errors} "
+                          f"http_503={overloads} usage_reports={reports}/{successes}"
+                          + (" (partial)" if capped or reports!=successes else ""))
+                    if reports:
+                        prompt = input_tokens+reads+writes
+                        cache = f"{reads/prompt:.2%}" if prompt else "unknown"
+                        print(f"    reported tokens: uncached_input={input_tokens} output={output_tokens} "
+                              f"cache_read={reads} cache_write={writes} reasoning={reasoning} "
+                              f"input_cache_read_ratio={cache} (not billing)")
+            if delegation_available:
+                children = db.execute(
+                    "SELECT native_active_batches,observed_starts,completed,failed,interrupted,"
+                    "unknown,no_stop_observed,observed_child_tools,observed_child_ok,"
+                    "partial_child_traces,previous_wait FROM cycle_delegations WHERE cycle_id=?",
+                    (cycle_id,)).fetchone()
+                if children:
+                    batches,starts,completed,failed,interrupted,unknown,no_stop,tools,ok_tools,partial,previous_wait=children
+                    print(f"  Delegations at judge time: native_active_batches={batches if batches is not None else 'unknown'} "
+                          f"observed_child_starts={starts} completed={completed} failed={failed} "
+                          f"interrupted={interrupted} unknown={unknown} no_stop_observed={no_stop}")
+                    print(f"    child tool observations={tools} ok={ok_tools} partial_traces={partial}; "
+                          f"previous_wait={bool(previous_wait)} (not proof of completion or automatic wake)")
             if reported is None:
                 print("  Evidence ledger: legacy cycle (not collected yet).")
             else:

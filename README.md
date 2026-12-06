@@ -183,7 +183,7 @@ needed. Native state is read-only.
   Old databases are preserved; older cycles are not reclassified.
 - For a matching native automatic continuation, the existing `pre_llm_call`
   hook reads the active goal's fresh `last_reason` and `last_verdict` from
-  native state. It supplies a bounded (1,200-character reason) quoted
+  native state. It supplies a bounded (1,000-character serialized reason) quoted
   assessment and corrective guidance once per observed rejection in memory.
   Ordinary chat, child sessions, paused goals, stale reasons, operational
   judge failures and explicit quality-gate failures are excluded from reason
@@ -277,3 +277,40 @@ plugin manifest and project version kept in sync.
 ## Security and license
 
 See [SECURITY.md](SECURITY.md). Licensed under the [MIT License](LICENSE).
+
+## Session diagnostics and bounded evidence delivery
+
+Hermes currently clips the judge's latest agent response to its first 4,000
+characters. The supervisor does not change this native limit or rewrite
+responses. It advises placing actual, concise, criterion-by-criterion evidence
+first (target under 3,500 characters), correcting missing work, and retaining
+full artifacts on disk. A native truncation marker is recorded; the actual
+full response length is reported only when the final response hook can be
+matched to that judge input.
+
+- A goal-scoped, observed native turn start/end distinguishes fully covered
+  no-tool rejections from unknown coverage. Consecutive CONTINUE turns can be
+  flagged despite changed wording. This is not semantic similarity, and
+  legitimate text-only work is not forbidden. Manual resume resets streaks
+  without deleting prior evidence.
+- Exact argument/result digests identify repeated tool observations. Known
+  polling and TODO actions are excluded from generic set comparison. Counts
+  are bounded lower limits, not a decision that the investigation was idle.
+- Known invalid delegate_task inputs and browser errors are categorized;
+  malformed JSON is never repaired or silently accepted. Browser state,
+  visibility and actual interaction must still be verified independently.
+- Main-loop provider attempts and canonical reported token totals are
+  separate from tool failures and auxiliary judge failures. Failed or
+  unobserved usage is not imputed; token observations are not billing.
+- Child start/stop hooks record hashed identities and metadata-only trace
+  counts, scoped to the goal that dispatched them. No raw child report is
+  retained. Native active batch counts and observed child completions are
+  different quantities. A subsequent cycle after WAIT is not proof of a
+  particular automatic wake trigger or of successful independent review.
+- New tables are additive and retain schema version 1 for rollback
+  compatibility. Previous cycles do not gain fabricated telemetry.
+
+The report exposes these observations with explicit coverage limitations.
+The supervisor still does not alter the goal contract, rewrite the native
+judge request, force completion, execute extra model calls, or access project
+files. See the [native observer hook contract](https://hermes-agent.nousresearch.com/docs/developer-guide/observer-hooks).

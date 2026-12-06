@@ -267,3 +267,21 @@ class SessionDiagnosticsTests(unittest.TestCase):
         from core import _native_prompt_sections
         report="Actual output\n\nCurrent time: 12:00 in the artifact\n\nFurther test evidence"
         self.assertEqual(_native_prompt_sections(judge_input("Verify report",report)),("Verify report",report))
+
+    def test_report_exposes_diagnostics_and_legacy_coverage(self):
+        from report import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            fixture.s.on_turn_start(session_id="s",turn_id="t",user_message=fixture.message())
+            report="x"*6843
+            fixture.s.on_turn_end(session_id="s",turn_id="t",assistant_response=report)
+            fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],report[:4000]+"… [truncated]"))
+            fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            out=StringIO()
+            with redirect_stdout(out):self.assertEqual(main([str(fixture.path)]),0)
+            self.assertIn("visible_chars=4000 full_chars=6843",out.getvalue())
+            self.assertIn("Main API observations",out.getvalue())
+            self.assertIn("Delegations at judge time",out.getvalue())
+        finally:fixture.doCleanups()
