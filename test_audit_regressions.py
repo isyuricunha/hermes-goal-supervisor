@@ -162,3 +162,22 @@ class AuditRegressions(unittest.TestCase):
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select goal_hash,response_hash from cycles").fetchone(),("",""))
+
+    def test_contract_change_while_judge_inflight_discards_old_correlation(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d);path=home/"events.db"
+            entry={"status":"active","goal":"Ship the project","contract":{"verification":"docs/old.md"}}
+            with sqlite3.connect(home/"state.db") as db:
+                db.execute("create table state_meta(key text primary key,value text)")
+                db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps(entry)))
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            s.on_tool(session_id="s",tool_name="terminal",status="ok",result="docs/old.md")
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(response="docs/old.md"))
+            entry["contract"]["verification"]="docs/new.md"
+            with sqlite3.connect(home/"state.db") as db: db.execute("update state_meta set value=?",(json.dumps(entry),))
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select count(*) from contract_checks").fetchone(),(0,))
+                self.assertEqual(db.execute("select verdict from cycles").fetchone(),("done",))

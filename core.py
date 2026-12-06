@@ -386,7 +386,13 @@ class GoalSupervisor:
             judge_text = _response_content(response)
             verdict = _parse_verdict(judge_text)
             reason_present, wait_target = review_metadata(judge_text)
-            native_gates = self._native_gate_evidence(key[1])
+            current_criteria, current_scope = self._contract_bundle(key[1], state["pending_goal"])
+            if state["pending_scope"] != current_scope:
+                state["pending_criteria"] = []
+                state["pending_scope"] = ""
+                native_gates = []
+            else:
+                native_gates = self._native_gate_evidence(key[1])
             checks = evaluate(
                 state["pending_criteria"], state["pending_report"], state["references"]
             )
