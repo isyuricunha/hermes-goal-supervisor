@@ -351,7 +351,14 @@ class GoalSupervisor:
             return
         request_id = kwargs.get("api_request_id")
         with self._lock:
-            pending = self._pending.pop(request_id, None) if isinstance(request_id, str) else None
+            if isinstance(request_id, str) and request_id:
+                if request_id not in self._pending:
+                    return  # Missing, expired or previously consumed request.
+                pending = self._pending.pop(request_id)
+                if pending is None:
+                    return  # Explicit session identity cannot resolve an ambiguous request.
+            else:
+                pending = None
             explicit_key = self._key(kwargs)
             if pending and explicit_key and pending[0] != explicit_key:
                 return  # Never merge a request from another explicit session.

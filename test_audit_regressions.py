@@ -97,3 +97,22 @@ class AuditRegressions(unittest.TestCase):
                 for k,g in (("short","Ship"),("long","Ship\n\nVerify everything")):
                     db.execute("insert into state_meta values(?,?)",("goal:"+k,json.dumps({"status":"active","goal":g})))
             self.assertEqual(s._resolve_goal_session(judge_input("Ship\n\nVerify everything")),(d,"long"))
+
+    def test_ambiguous_explicit_and_duplicate_post_do_not_record_cycles(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db"
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            for name in ("a","b"):
+                s.before_auxiliary(aux_task="goal_judge",session_id=name,api_request_id="collision",request_messages=judge_input(name))
+            post=dict(aux_task="goal_judge",session_id="a",api_request_id="collision",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            s.after_auxiliary(**post)
+            s.after_auxiliary(**post)
+            self.assertFalse(path.exists())
+            s.before_auxiliary(aux_task="goal_judge",session_id="a",api_request_id="valid",request_messages=judge_input("a"))
+            post["api_request_id"]="valid"
+            s.after_auxiliary(**post)
+            s.after_auxiliary(**post)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(1,))
