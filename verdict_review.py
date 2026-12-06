@@ -6,6 +6,11 @@ incorrect work. Persist only categorical metadata and bounded numeric values.
 from __future__ import annotations
 import json
 
+try:
+    from .judge_payload import parse_object
+except ImportError:
+    from judge_payload import parse_object
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS verdict_audits(
     cycle_id INTEGER PRIMARY KEY,
@@ -25,18 +30,8 @@ def initialize(db):
 
 def metadata(raw):
     """Parse optional reason and wait target without persisting their values."""
-    if not isinstance(raw, str):
-        return False, "none"
-    value = raw.strip()
-    if value.startswith("```"):
-        value = value.strip("`").strip()
-        if value.lower().startswith("json"):
-            value = value[4:].strip()
-    try:
-        data = json.loads(value)
-    except (ValueError, TypeError):
-        return False, "none"
-    if not isinstance(data, dict):
+    data = parse_object(raw)
+    if data is None:
         return False, "none"
     reason = data.get("reason")
     present = isinstance(reason, str) and bool(reason.strip())

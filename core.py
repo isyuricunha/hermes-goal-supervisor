@@ -21,12 +21,14 @@ from typing import Any, Callable
 try:
     from .contract_evidence import contract_fields, evaluate, tool_reference_hashes
     from .progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
+    from .judge_payload import parse_object
     from .contract_quality import contract_quality_flags
     from .history import initialize as init_history, record as record_history, prune as prune_history
     from .verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
 except ImportError:  # Standalone offline tests import core.py directly.
     from contract_evidence import contract_fields, evaluate, tool_reference_hashes
     from progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
+    from judge_payload import parse_object
     from contract_quality import contract_quality_flags
     from history import initialize as init_history, record as record_history, prune as prune_history
     from verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
@@ -115,23 +117,8 @@ def _request_fingerprints(messages: Any) -> tuple[str, str]:
 
 def _parse_verdict(raw: str) -> str:
     """Parse a structured verdict conservatively; invalid replies remain unknown."""
-    if not isinstance(raw, str) or not raw.strip():
-        return "unknown"
-    stripped = raw.strip()
-    if stripped.startswith("```"):
-        stripped = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", stripped, flags=re.I)
-    try:
-        data = json.loads(stripped)
-    except (TypeError, ValueError):
-        # Native judge has a best-effort JSON extractor. Mirror its simple case.
-        match = re.search(r"\{[^{}]*\}", stripped, re.S)
-        if not match:
-            return "unknown"
-        try:
-            data = json.loads(match.group())
-        except (TypeError, ValueError):
-            return "unknown"
-    if not isinstance(data, dict):
+    data = parse_object(raw)
+    if data is None:
         return "unknown"
     verdict = data.get("verdict")
     if isinstance(verdict, str):

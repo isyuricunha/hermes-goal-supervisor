@@ -30,3 +30,12 @@ class AuditRegressions(unittest.TestCase):
         self.assertNotEqual(todo_snapshot({"todos":[item]}),todo_snapshot({"todos":[dict(item,parent="p")]}))
         self.assertEqual(todo_snapshot({"todos":[dict(item,content="x"*70000)]}),"")
         self.assertEqual(todo_snapshot({"todos":[dict(item,parent=[])]}),"")
+
+    def test_judge_metadata_agrees_with_wrapped_verdict(self):
+        from core import _parse_verdict
+        from verdict_review import metadata
+        raw = 'Result: {"verdict":"blocked","reason":"needs approval"}'
+        self.assertEqual(_parse_verdict(raw),"blocked")
+        self.assertEqual(metadata(raw),(True,"none"))
+        self.assertEqual(_parse_verdict("["*2000+"0"+"]"*2000),"unknown")
+        self.assertEqual(metadata("x"*70000),(False,"none"))
