@@ -2,6 +2,7 @@
 import unittest
 import json
 import sqlite3
+from test_support import transaction
 import tempfile
 from pathlib import Path
 
@@ -62,14 +63,14 @@ class AuditRegressions(unittest.TestCase):
         from test_core import judge_input
         with tempfile.TemporaryDirectory() as d:
             home=Path(d); path=home/"events.db"
-            with sqlite3.connect(home/"state.db") as db:
+            with transaction(home/"state.db") as db:
                 db.execute("create table state_meta(key text primary key,value text)")
                 db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps({"status":"active","goal":"Ship the project","contract":{"verification":"docs/result.md"}})))
             s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
             for _ in range(65): s.on_tool(session_id="s",tool_name="terminal",status="ok",result="docs/result.md")
             s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(response="docs/result.md"))
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select sampled from criterion_history").fetchone(),(1,))
 
     def test_contract_history_scope_distinguishes_new_identical_goal(self):
@@ -78,12 +79,12 @@ class AuditRegressions(unittest.TestCase):
             home=Path(d)
             s=GoalSupervisor(lambda:sqlite3.connect(home/"plugin.db"),lambda:d)
             entry={"status":"active","goal":"goal","contract":{"verification":"docs/result.md"},"created_at":1}
-            with sqlite3.connect(home/"state.db") as db:
+            with transaction(home/"state.db") as db:
                 db.execute("create table state_meta(key text primary key,value text)")
                 db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps(entry)))
             old=s._contract_bundle("s",_digest("goal"))[1]
             entry["created_at"]=2
-            with sqlite3.connect(home/"state.db") as db: db.execute("update state_meta set value=?",(json.dumps(entry),))
+            with transaction(home/"state.db") as db: db.execute("update state_meta set value=?",(json.dumps(entry),))
             self.assertNotEqual(old,s._contract_bundle("s",_digest("goal"))[1])
 
     def test_turnless_resolution_exact_goal_not_shorter_prefix(self):
@@ -92,7 +93,7 @@ class AuditRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d)
             s=GoalSupervisor(lambda:sqlite3.connect(home/"plugin.db"),lambda:d)
-            with sqlite3.connect(home/"state.db") as db:
+            with transaction(home/"state.db") as db:
                 db.execute("create table state_meta(key text primary key,value text)")
                 for k,g in (("short","Ship"),("long","Ship\n\nVerify everything")):
                     db.execute("insert into state_meta values(?,?)",("goal:"+k,json.dumps({"status":"active","goal":g})))
@@ -114,7 +115,7 @@ class AuditRegressions(unittest.TestCase):
             post["api_request_id"]="valid"
             s.after_auxiliary(**post)
             s.after_auxiliary(**post)
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(1,))
 
     def test_same_request_id_isolated_by_profile(self):
@@ -132,7 +133,7 @@ class AuditRegressions(unittest.TestCase):
                 current[0]=profile
                 s.after_auxiliary(aux_task="goal_judge",api_request_id="same",response={"assistant_message":{"content":'{"verdict":"done"}'}})
             for profile in profiles:
-                with sqlite3.connect(profile/"events.db") as db:
+                with transaction(profile/"events.db") as db:
                     self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(1,))
 
     def test_unconsumed_aux_stream_does_not_create_cycle(self):
@@ -147,7 +148,7 @@ class AuditRegressions(unittest.TestCase):
             self.assertFalse(path.exists())
             s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="final",request_messages=judge_input())
             s.after_auxiliary(aux_task="goal_judge",api_request_id="final",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(1,))
 
     def test_unrecognized_prompt_cannot_inherit_previous_pending_hashes(self):
@@ -160,7 +161,7 @@ class AuditRegressions(unittest.TestCase):
             s.after_auxiliary(aux_task="goal_judge",session_id="s",error="provider error")
             s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=[{"role":"user","content":"unknown format"}])
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select goal_hash,response_hash from cycles").fetchone(),("",""))
 
     def test_contract_change_while_judge_inflight_discards_old_correlation(self):
@@ -169,16 +170,16 @@ class AuditRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d);path=home/"events.db"
             entry={"status":"active","goal":"Ship the project","contract":{"verification":"docs/old.md"}}
-            with sqlite3.connect(home/"state.db") as db:
+            with transaction(home/"state.db") as db:
                 db.execute("create table state_meta(key text primary key,value text)")
                 db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps(entry)))
             s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
             s.on_tool(session_id="s",tool_name="terminal",status="ok",result="docs/old.md")
             s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(response="docs/old.md"))
             entry["contract"]["verification"]="docs/new.md"
-            with sqlite3.connect(home/"state.db") as db: db.execute("update state_meta set value=?",(json.dumps(entry),))
+            with transaction(home/"state.db") as db: db.execute("update state_meta set value=?",(json.dumps(entry),))
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select count(*) from contract_checks").fetchone(),(0,))
                 self.assertEqual(db.execute("select verdict from cycles").fetchone(),("done",))
 
@@ -192,10 +193,10 @@ class AuditRegressions(unittest.TestCase):
                 s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input())
                 s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
             s.on_tool(session_id="s",tool_name="terminal",status="ok");cycle();cycle();cycle()
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 db.execute("update cycles set at_utc='2000-01-01T00:00:00+00:00'")
             cycle()
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select repeated_idle_cycles from cycles order by id desc limit 1").fetchone(),(1,))
 
     def test_unrelated_session_activity_does_not_age_evidence(self):
@@ -203,7 +204,7 @@ class AuditRegressions(unittest.TestCase):
         from test_core import judge_input
         with tempfile.TemporaryDirectory() as d:
             home=Path(d);path=home/"events.db"
-            with sqlite3.connect(home/"state.db") as db:
+            with transaction(home/"state.db") as db:
                 db.execute("create table state_meta(key text primary key,value text)")
                 db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps({"status":"active","goal":"Ship the project","contract":{"verification":"docs/result.md"}})))
             s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
@@ -214,7 +215,7 @@ class AuditRegressions(unittest.TestCase):
             cycle("s","docs/result.md")
             for i in range(10):cycle("other","working")
             cycle("s","checking")
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select freshness from criterion_history order by cycle_id desc limit 1").fetchone(),("recent",))
 
     def test_report_readonly_uri_handles_hash_and_question_mark(self):
@@ -302,7 +303,7 @@ class AuditRegressions(unittest.TestCase):
             for turn in ("t1","t1","t2"):
                 s.on_tool(session_id="s",turn_id=turn,tool_call_id="same",tool_name="terminal",status="ok")
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(2,))
 
     def test_new_main_turn_discards_previous_tool_activity_and_late_callback(self):
@@ -315,7 +316,7 @@ class AuditRegressions(unittest.TestCase):
             s.on_tool(session_id="s",turn_id="old",tool_call_id="b",tool_name="terminal",status="ok")
             s.on_tool(session_id="s",turn_id="new",tool_call_id="c",tool_name="read_file",status="ok")
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(1,))
                 self.assertEqual(db.execute("select label from receipts").fetchone(),("read_file",))
 
@@ -329,7 +330,7 @@ class AuditRegressions(unittest.TestCase):
             s.after_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",retry_count=0,response={"assistant_message":{"content":'{"verdict":"done"}'}})
             self.assertFalse(path.exists())
             s.after_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",retry_count=1,response={"assistant_message":{"content":'{"verdict":"continue"}'}})
-            with sqlite3.connect(path) as db:self.assertEqual(db.execute("select verdict from cycles").fetchone(),("continue",))
+            with transaction(path) as db:self.assertEqual(db.execute("select verdict from cycles").fetchone(),("continue",))
 
     def test_expired_judge_snapshot_is_not_attributed_to_session(self):
         from core import GoalSupervisor
@@ -366,7 +367,7 @@ class AuditRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d);s=GoalSupervisor(lambda:sqlite3.connect(home/"events.db"),lambda:d)
             entry={"status":"active","goal":"goal","last_turn_at":time.time(),"gates":[{"command":"check","last_exit_code":False}]}
-            with sqlite3.connect(home/"state.db") as db:
+            with transaction(home/"state.db") as db:
                 db.execute("create table state_meta(key text primary key,value text)")
                 db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps(entry)))
             s._state((d,"s"))["pending_goal"]=_digest("goal")
@@ -379,6 +380,17 @@ class AuditRegressions(unittest.TestCase):
             for status in ("blocked","cancelled"):
                 s.on_tool(session_id="s",tool_name="terminal",status=status,result="docs/result.md")
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
-            with sqlite3.connect(path) as db:
+            with transaction(path) as db:
                 self.assertEqual(db.execute("select tool_ok,tool_error,tool_unknown from evidence").fetchone(),(0,0,2))
                 self.assertEqual(db.execute("select outcome from receipts order by rowid").fetchall(),[("blocked",),("cancelled",)])
+
+    def test_sqlite_transaction_fixture_commits_and_closes(self):
+        from test_support import transaction
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"test.db"
+            with transaction(path) as db:
+                db.execute("create table records(value text)")
+                db.execute("insert into records values('ok')")
+            with self.assertRaises(sqlite3.ProgrammingError):db.execute("select 1")
+            with transaction(path) as other:
+                self.assertEqual(other.execute("select value from records").fetchone(),("ok",))

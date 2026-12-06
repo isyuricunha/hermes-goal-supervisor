@@ -1,6 +1,7 @@
 """Offline tests: no Hermes service, model calls, or project state needed."""
 import json
 import sqlite3
+from test_support import transaction
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,7 +32,7 @@ class SupervisorTests(unittest.TestCase):
         )
 
     def rows(self, table):
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             return db.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
 
     def pre(self, session="s1", goal="Ship the project", response="Working on tests"):
@@ -53,7 +54,7 @@ class SupervisorTests(unittest.TestCase):
         self.s.on_tool(session_id="s1", tool_name="terminal", status="error")
         self.pre()
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             row = db.execute("SELECT verdict,tool_calls,tool_failures,distinct_tools,"
                              "goal_hash,response_hash FROM cycles").fetchone()
         self.assertEqual(row[:4], ("continue", 2, 1, 1))
@@ -70,7 +71,7 @@ class SupervisorTests(unittest.TestCase):
         for index in range(3):
             self.pre()
             self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             rows = db.execute("SELECT repeated_idle_cycles,possible_stall "
                               "FROM cycles ORDER BY id").fetchall()
         self.assertEqual(rows, [(0, 0), (1, 0), (2, 0), (3, 1)])
@@ -119,7 +120,7 @@ class SupervisorTests(unittest.TestCase):
 
     def add_native_goal(self, session, goal):
         path = self.path.parent / "state.db"
-        with sqlite3.connect(path) as db:
+        with transaction(path) as db:
             db.execute("CREATE TABLE IF NOT EXISTS state_meta "
                        "(key TEXT PRIMARY KEY, value TEXT)")
             db.execute("INSERT OR REPLACE INTO state_meta(key,value) VALUES (?,?)",
@@ -139,7 +140,7 @@ class SupervisorTests(unittest.TestCase):
             model="fixture", provider="test", api_duration=0.2,
             response={"assistant_message": {"content": '{"verdict":"continue"}'}},
         )
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             result = db.execute("SELECT session_id,tool_calls,verdict "
                                 "FROM cycles").fetchone()
         self.assertEqual(result, ("s1", 1, "continue"))
@@ -189,7 +190,7 @@ class SupervisorTests(unittest.TestCase):
                        result="test failed")
         self.pre()
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             summary = db.execute(
                 "SELECT reported,tool_ok,tool_error,tool_unknown,receipts_capped,"
                 "native_gate_total,native_gate_passed FROM evidence"
@@ -208,7 +209,7 @@ class SupervisorTests(unittest.TestCase):
         import time
         self.add_native_goal("s1", "Ship the project")
         native = self.path.parent / "state.db"
-        with sqlite3.connect(native) as db:
+        with transaction(native) as db:
             item = json.loads(db.execute(
                 "SELECT value FROM state_meta WHERE key='goal:s1'"
             ).fetchone()[0])
@@ -222,7 +223,7 @@ class SupervisorTests(unittest.TestCase):
                        (json.dumps(item),))
         self.pre()
         self.post(verdict="continue")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             summary = db.execute(
                 "SELECT native_gate_total,native_gate_passed FROM evidence"
             ).fetchone()
@@ -242,14 +243,14 @@ class SupervisorTests(unittest.TestCase):
         import time
         self.add_native_goal("s1", "Ship the project")
         native = self.path.parent / "state.db"
-        with sqlite3.connect(native) as db:
+        with transaction(native) as db:
             item = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             item.update(last_turn_at=time.time() - 3600,
                         gates=[{"command": "old-check", "last_exit_code": 0}])
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'", (json.dumps(item),))
         self.pre()
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             count = db.execute("SELECT native_gate_passed FROM evidence").fetchone()[0]
         self.assertEqual(count, 0)
 
@@ -257,7 +258,7 @@ class SupervisorTests(unittest.TestCase):
         import time
         self.add_native_goal("s1", "Ship the project")
         native = self.path.parent / "state.db"
-        with sqlite3.connect(native) as db:
+        with transaction(native) as db:
             item = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             item.update(last_turn_at=time.time(),
                         gates=[{"command": "failed-check", "last_exit_code": 1}])
@@ -265,14 +266,14 @@ class SupervisorTests(unittest.TestCase):
                        (json.dumps(item),))
         self.pre()
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             row = db.execute("SELECT native_gate_total,native_gate_passed FROM evidence").fetchone()
             receipt = db.execute("SELECT outcome FROM receipts").fetchone()
         self.assertEqual(row, (1, 0))
         self.assertEqual(receipt, ("unknown",))
 
     def test_previous_cycle_is_preserved_during_schema_upgrade(self):
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             db.execute(
                 "CREATE TABLE cycles (id INTEGER PRIMARY KEY,at_utc TEXT,session_id TEXT,"
                 "goal_hash TEXT,response_hash TEXT,verdict TEXT,provider TEXT,model TEXT,"
@@ -285,7 +286,7 @@ class SupervisorTests(unittest.TestCase):
             )
         self.pre()
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             old = db.execute("SELECT COUNT(*) FROM cycles WHERE session_id='old'").fetchone()[0]
             new = db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
         self.assertEqual((old,new),(1,1))
@@ -294,7 +295,7 @@ class SupervisorTests(unittest.TestCase):
         import time
         self.add_native_goal("s1", "Document the release")
         native = self.path.parent / "state.db"
-        with sqlite3.connect(native) as db:
+        with transaction(native) as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             entry.update(last_turn_at=time.time(), contract={
                 "outcome": "Create docs/guide.md",
@@ -312,7 +313,7 @@ class SupervisorTests(unittest.TestCase):
         )
         self.pre(goal="Document the release", response="Created docs/guide.md.")
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             checks = db.execute(
                 "SELECT field,assessment,correlated_hits FROM contract_checks "
                 "ORDER BY field"
@@ -330,7 +331,7 @@ class SupervisorTests(unittest.TestCase):
     def test_failed_tool_output_is_not_success_corroboration(self):
         import time
         self.add_native_goal("s1", "Produce result.json")
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             entry.update(last_turn_at=time.time(),
                          contract={"verification": "Verify result.json is valid"})
@@ -340,7 +341,7 @@ class SupervisorTests(unittest.TestCase):
                        result="result.json failed validation")
         self.pre(goal="Produce result.json", response="result.json failed validation")
         self.post(verdict="continue")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             result = db.execute(
                 "SELECT assessment,correlated_hits FROM contract_checks "
                 "WHERE field='verification'"
@@ -349,20 +350,20 @@ class SupervisorTests(unittest.TestCase):
 
     def test_contract_mismatch_fails_closed(self):
         self.add_native_goal("s1", "Goal A")
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             entry["contract"] = {"verification": "Check docs/source.md"}
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
                        (json.dumps(entry),))
         self.pre(goal="Different goal", response="docs/source.md verified")
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             total = db.execute("SELECT COUNT(*) FROM contract_checks").fetchone()[0]
         self.assertEqual(total, 0)
 
     def test_unknown_references_do_not_invent_verification(self):
         self.add_native_goal("s1", "General goal")
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             entry["contract"] = {"verification": "Ensure everything is correct"}
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
@@ -371,7 +372,7 @@ class SupervisorTests(unittest.TestCase):
                        result="Everything worked")
         self.pre(goal="General goal", response="Everything is correct")
         self.post(verdict="done")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             result = db.execute(
                 "SELECT assessment,correlated_hits FROM contract_checks"
             ).fetchone()
@@ -426,7 +427,7 @@ class SupervisorTests(unittest.TestCase):
         from hashlib import sha256
         goal = "Implement feature\n\nUse the reference docs/guide.md\n\nKeep existing code."
         self.add_native_goal("s1", goal)
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             entry["contract"] = {
                 "outcome": "Write docs/guide.md",
@@ -457,7 +458,7 @@ class SupervisorTests(unittest.TestCase):
             model="fixture", provider="test",
             response={"assistant_message": {"content": '{"verdict":"continue"}'}},
         )
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             got = db.execute(
                 "SELECT field,assessment,correlated_hits FROM contract_checks "
                 "WHERE field='verification'"
@@ -473,7 +474,7 @@ class SupervisorTests(unittest.TestCase):
     def test_context_feedback_only_once_on_confirmed_stall(self):
         from pathlib import Path
         self.add_native_goal("s1", "Ship the project")
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             entry["contract"] = {"verification": "Check docs/guide.md"}
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
@@ -486,7 +487,7 @@ class SupervisorTests(unittest.TestCase):
             self.post()
         dbdir = Path(self.temp.name) / "plugin-data" / "goal-supervisor"
         dbdir.mkdir(parents=True)
-        with sqlite3.connect(self.path) as src, sqlite3.connect(dbdir / "data.db") as dest:
+        with transaction(self.path) as src, transaction(dbdir / "data.db") as dest:
             src.backup(dest)
         hint = self.s.on_turn_start(session_id="s1")
         self.assertIsInstance(hint, dict)
@@ -498,7 +499,7 @@ class SupervisorTests(unittest.TestCase):
     def test_context_feedback_ignores_mismatched_or_resolved_goal(self):
         from pathlib import Path
         self.add_native_goal("s1", "Ship the project")
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             entry["contract"] = {"verification": "Check docs/guide.md"}
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
@@ -511,15 +512,15 @@ class SupervisorTests(unittest.TestCase):
             self.post()
         dbdir = Path(self.temp.name) / "plugin-data" / "goal-supervisor"
         dbdir.mkdir(parents=True)
-        with sqlite3.connect(self.path) as src, sqlite3.connect(dbdir / "data.db") as dest:
+        with transaction(self.path) as src, transaction(dbdir / "data.db") as dest:
             src.backup(dest)
-        with sqlite3.connect(Path(self.temp.name) / "state.db") as db:
+        with transaction(Path(self.temp.name) / "state.db") as db:
             row = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             row["status"] = "done"
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
                        (json.dumps(row),))
         self.assertIsNone(self.s.on_turn_start(session_id="s1"))
-        with sqlite3.connect(Path(self.temp.name) / "state.db") as db:
+        with transaction(Path(self.temp.name) / "state.db") as db:
             row["status"] = "active"
             row["goal"] = "Another different goal"
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
@@ -532,7 +533,7 @@ class SupervisorTests(unittest.TestCase):
         from unittest.mock import patch
         from report import main
         self.add_native_goal("s1", "General goal")
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             entry["contract"] = {"verification": "Ensure all tasks are complete"}
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
@@ -574,7 +575,7 @@ class SupervisorTests(unittest.TestCase):
 
     def _set_contract_fixture(self, goal="Track the artifacts", reference="docs/result.md"):
         self.add_native_goal("s1", goal)
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta WHERE key='goal:s1'").fetchone()[0])
             entry["contract"] = {"outcome": "Build " + reference,
                                  "verification": "Inspect " + reference}
@@ -582,7 +583,7 @@ class SupervisorTests(unittest.TestCase):
                        (json.dumps(entry),))
 
     def _history_rows(self, field="verification"):
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             return db.execute(
                 "SELECT cycle_id,seen_refs,reported_refs,output_ok_refs,correlated_refs,"
                 "last_success_cycle,possible_regression_refs,freshness,sampled,"
@@ -634,7 +635,7 @@ class SupervisorTests(unittest.TestCase):
         self.post()
         earlier = self._history_rows()[-1]
         # Only change outcome (verification criterion stays exactly the same).
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta WHERE key='goal:s1'").fetchone()[0])
             entry["contract"]["outcome"] = "Another scope entirely"
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
@@ -680,7 +681,7 @@ class SupervisorTests(unittest.TestCase):
     def test_history_cross_session_same_contract_is_isolated(self):
         self._set_contract_fixture()
         self.add_native_goal("s2", "Track the artifacts")
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             entry = json.loads(db.execute("SELECT value FROM state_meta WHERE key='goal:s1'").fetchone()[0])
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s2'",
                        (json.dumps(entry),))
@@ -700,7 +701,7 @@ class SupervisorTests(unittest.TestCase):
                        result="docs/result.md token=secret-user-value")
         self.pre(goal="Track the artifacts", response="docs/result.md")
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             refs = db.execute("SELECT ref_hash FROM criterion_ref_state").fetchall()
             sample = db.execute("SELECT * FROM criterion_history").fetchall()
         self.assertTrue(refs)
@@ -749,7 +750,7 @@ class SupervisorTests(unittest.TestCase):
         self.pre(goal="Track the artifacts",response="docs/result.md")
         self.post()
         self.assertTrue(self._history_rows())
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             db.execute("DELETE FROM cycles")
             prune(db)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM criterion_history").fetchone()[0],0)
@@ -771,7 +772,7 @@ class SupervisorTests(unittest.TestCase):
                     "output_error": 0, "output_unknown": 0,
                 } for i in range(200)],
             })
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             record(db,cycle_id=1,session_id="s1",scope_hash="test-scope",checks=checks)
             count=db.execute("SELECT count(*) FROM criterion_ref_state").fetchone()[0]
             sampling=db.execute("SELECT sampled FROM criterion_history ORDER BY field").fetchall()
@@ -782,7 +783,7 @@ class SupervisorTests(unittest.TestCase):
         self._set_contract_fixture()
         self.pre(goal="Track the artifacts", response="It is all complete")
         self.post(verdict="done")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             review = db.execute(
                 "SELECT assessment,flags_json,matched_refs FROM verdict_audits"
             ).fetchone()
@@ -798,7 +799,7 @@ class SupervisorTests(unittest.TestCase):
         self.post()
         self.pre(goal="Track the artifacts",response="Found docs/result.md")
         self.post(verdict="done")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             review = db.execute(
                 "SELECT assessment,flags_json,matched_refs FROM verdict_audits "
                 "ORDER BY cycle_id DESC LIMIT 1"
@@ -817,7 +818,7 @@ class SupervisorTests(unittest.TestCase):
                        result="docs/result.md test failed")
         self.pre(goal="Track the artifacts",response="docs/result.md")
         self.post(verdict="done")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             review = db.execute(
                 "SELECT assessment,flags_json FROM verdict_audits "
                 "ORDER BY cycle_id DESC LIMIT 1"
@@ -850,7 +851,7 @@ class SupervisorTests(unittest.TestCase):
             aux_task="goal_judge",session_id="s1",
             response={"assistant_message":{"content":'{"verdict":"wait","wait_on_pid":123,"reason":"Background process"}'}},
         )
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             rows = db.execute(
                 "SELECT verdict,assessment,flags_json,wait_target "
                 "FROM verdict_audits ORDER BY cycle_id"
@@ -865,7 +866,7 @@ class SupervisorTests(unittest.TestCase):
     def test_judge_audit_no_alarm_on_regular_continue(self):
         self.pre()
         self.post(verdict="continue")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             review=db.execute(
                 "SELECT assessment,flags_json FROM verdict_audits"
             ).fetchone()
@@ -875,7 +876,7 @@ class SupervisorTests(unittest.TestCase):
         self._set_contract_fixture()
         self.pre(goal="Track the artifacts",response="Working")
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             db.execute("DELETE FROM verdict_audits")
         from unittest.mock import patch
         from contextlib import redirect_stdout
@@ -902,7 +903,7 @@ class SupervisorTests(unittest.TestCase):
             response={"assistant_message":{"content":
                 '{"verdict":"blocked","reason":"private-reason-not-persisted"}'}},
         )
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             audit = str(db.execute("SELECT * FROM verdict_audits").fetchone())
         self.assertNotIn("private-reason-not-persisted", audit)
         self.assertNotIn("private-session-id", audit)
@@ -910,7 +911,7 @@ class SupervisorTests(unittest.TestCase):
     def test_judge_audit_provider_error_produces_no_verdict_row(self):
         self.pre()
         self.post(error="provider unavailable")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             self.assertEqual(
                 db.execute("SELECT COUNT(*) FROM verdict_audits").fetchone()[0], 0
             )
@@ -923,7 +924,7 @@ class SupervisorTests(unittest.TestCase):
                        status="failed", result="real failure")
         self.pre()
         self.post()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             total, failures = db.execute(
                 "SELECT tool_calls,tool_failures FROM cycles"
             ).fetchone()
@@ -963,7 +964,7 @@ class SupervisorTests(unittest.TestCase):
         self._set_contract_fixture()
         self.pre(goal="Track the artifacts", response="I think it is complete")
         self.post(verdict="done")
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             assessment, flags = db.execute(
                 "SELECT assessment,flags_json FROM verdict_audits"
             ).fetchone()
@@ -991,7 +992,7 @@ class SupervisorTests(unittest.TestCase):
                 response={"assistant_message": {"content":
                           '{"verdict":"' + verdict + '","reason":"Fixture"}'}},
             )
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             rows = db.execute(
                 "SELECT session_id,verdict,tool_calls,tool_failures FROM cycles"
             ).fetchall()
@@ -1007,7 +1008,7 @@ class SupervisorTests(unittest.TestCase):
         goal_b = common + "Second version"
         rendered = goal_a[:2000] + "… [truncated]"
         self.add_native_goal("s1", goal_a)
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             item = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             item["contract"] = {"verification": "Review docs/goal.md"}
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
@@ -1020,9 +1021,9 @@ class SupervisorTests(unittest.TestCase):
             self.post()
         dbdir = Path(self.temp.name) / "plugin-data" / "goal-supervisor"
         dbdir.mkdir(parents=True)
-        with sqlite3.connect(self.path) as src, sqlite3.connect(dbdir / "data.db") as dest:
+        with transaction(self.path) as src, transaction(dbdir / "data.db") as dest:
             src.backup(dest)
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             item["goal"] = goal_b
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
                        (json.dumps(item),))
@@ -1031,7 +1032,7 @@ class SupervisorTests(unittest.TestCase):
     def test_stagnation_hint_is_suppressed_after_contract_changes(self):
         from pathlib import Path
         self.add_native_goal("s1", "Scoped goal")
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             item = json.loads(db.execute("SELECT value FROM state_meta").fetchone()[0])
             item["contract"] = {"verification": "Review docs/scope.md"}
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
@@ -1044,9 +1045,9 @@ class SupervisorTests(unittest.TestCase):
             self.post()
         dbdir = Path(self.temp.name) / "plugin-data" / "goal-supervisor"
         dbdir.mkdir(parents=True)
-        with sqlite3.connect(self.path) as src, sqlite3.connect(dbdir / "data.db") as dest:
+        with transaction(self.path) as src, transaction(dbdir / "data.db") as dest:
             src.backup(dest)
-        with sqlite3.connect(self.path.parent / "state.db") as db:
+        with transaction(self.path.parent / "state.db") as db:
             item["contract"] = {"verification": "Review docs/new-scope.md"}
             db.execute("UPDATE state_meta SET value=? WHERE key='goal:s1'",
                        (json.dumps(item),))

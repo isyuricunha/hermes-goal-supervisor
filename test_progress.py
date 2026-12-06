@@ -1,6 +1,7 @@
 """Regression coverage for native goal continuations and unchanged TODO state."""
 import json
 import sqlite3
+from test_support import transaction
 import tempfile
 import time
 import unittest
@@ -28,7 +29,7 @@ class ProgressTests(unittest.TestCase):
         self.s = GoalSupervisor(lambda: sqlite3.connect(self.path), lambda: str(self.home))
 
     def save(self):
-        with sqlite3.connect(self.home / "state.db") as db:
+        with transaction(self.home / "state.db") as db:
             db.execute("CREATE TABLE IF NOT EXISTS state_meta (key TEXT PRIMARY KEY,value TEXT)")
             db.execute("INSERT OR REPLACE INTO state_meta VALUES(?,?)",
                        ("goal:s", json.dumps(self.goal)))
@@ -54,7 +55,7 @@ class ProgressTests(unittest.TestCase):
         self.save()
 
     def counts(self):
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             return [r[0] for r in db.execute(
                 "SELECT repeated_todo_cycles FROM cycle_progress ORDER BY cycle_id")]
 
@@ -76,7 +77,7 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("Show build output", result)
         self.assertIn("possible stagnation", result)
         self.assertIsNone(self.advice())
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             self.assertNotIn("private task", str(db.execute("SELECT * FROM cycle_progress").fetchall()))
             self.assertNotIn("Show build output", " ".join(db.iterdump()))
 
@@ -146,12 +147,12 @@ class ProgressTests(unittest.TestCase):
 
     def test_existing_database_is_upgraded_without_losing_cycles(self):
         self.tool(); self.cycle()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             db.execute("DROP TABLE cycle_progress")
             count = db.execute("SELECT count(*) FROM cycles").fetchone()[0]
         self.reload()
         self.tool(); self.cycle()
-        with sqlite3.connect(self.path) as db:
+        with transaction(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM cycles").fetchone()[0], count+1)
         self.assertEqual(self.counts(), [1])
 
