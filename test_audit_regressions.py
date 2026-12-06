@@ -304,3 +304,17 @@ class AuditRegressions(unittest.TestCase):
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(2,))
+
+    def test_new_main_turn_discards_previous_tool_activity_and_late_callback(self):
+        from core import GoalSupervisor
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            s.on_turn_start(session_id="s",turn_id="old")
+            s.on_tool(session_id="s",turn_id="old",tool_call_id="a",tool_name="terminal",status="ok")
+            s.on_turn_start(session_id="s",turn_id="new")
+            s.on_tool(session_id="s",turn_id="old",tool_call_id="b",tool_name="terminal",status="ok")
+            s.on_tool(session_id="s",turn_id="new",tool_call_id="c",tool_name="read_file",status="ok")
+            s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(1,))
+                self.assertEqual(db.execute("select label from receipts").fetchone(),("read_file",))

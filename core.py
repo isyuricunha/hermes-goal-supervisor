@@ -168,7 +168,7 @@ class GoalSupervisor:
                 "pending_criteria": [], "pending_report": "", "pending_scope": "",
                 "todo_only": True, "todo_state": "", "todo_changed": False,
                 "todo_calls": 0, "todo_unknown": False,
-                "progress_scope": "",
+                "progress_scope": "", "active_turn_id": "",
             }
         return self._sessions[key]
 
@@ -179,6 +179,8 @@ class GoalSupervisor:
         with self._lock:
             state = self._state(key)
             turn_id, call_id = kwargs.get("turn_id"), kwargs.get("tool_call_id")
+            if state["active_turn_id"] and turn_id and turn_id != state["active_turn_id"]:
+                return  # Late terminal callback from a different main turn.
             if isinstance(turn_id, str) and turn_id and isinstance(call_id, str) and call_id:
                 event_id = (turn_id, call_id)
                 if event_id in state["tool_event_ids"]:
@@ -525,6 +527,15 @@ class GoalSupervisor:
         key = self._key(kwargs)
         if key is None or kwargs.get("parent_session_id"):
             return None
+        turn_id = kwargs.get("turn_id")
+        if isinstance(turn_id, str) and turn_id:
+            with self._lock:
+                state = self._state(key)
+                if state["active_turn_id"] != turn_id:
+                    state.update(active_turn_id=turn_id, tool_calls=0, tool_failures=0,
+                                 names=set(), tool_event_ids=set(), receipts=[], references=[],
+                                 todo_only=True, todo_state="", todo_changed=False,
+                                 todo_calls=0, todo_unknown=False)
         feedback = self._continuation_advice(key, kwargs.get("user_message"))
         advice = self._contract_quality_advice(key)
         parts = [feedback] if feedback else []
