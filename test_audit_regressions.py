@@ -134,3 +134,18 @@ class AuditRegressions(unittest.TestCase):
             for profile in profiles:
                 with sqlite3.connect(profile/"events.db") as db:
                     self.assertEqual(db.execute("select count(*) from cycles").fetchone(),(1,))
+
+    def test_unconsumed_aux_stream_does_not_create_cycle(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db"
+            s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            s.on_tool(session_id="s",tool_name="terminal",status="ok",result="ok")
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="stream",request_messages=judge_input())
+            s.after_auxiliary(aux_task="goal_judge",api_request_id="stream",streaming=True,response=None)
+            self.assertFalse(path.exists())
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="final",request_messages=judge_input())
+            s.after_auxiliary(aux_task="goal_judge",api_request_id="final",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("select tool_calls from cycles").fetchone(),(1,))

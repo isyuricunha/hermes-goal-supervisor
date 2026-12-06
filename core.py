@@ -385,6 +385,8 @@ class GoalSupervisor:
                     key[1], "provider_error", kwargs.get("provider"), kwargs.get("model")
                 )
                 return
+            if kwargs.get("streaming") is True:
+                return  # Observer received an unconsumed stream, not a final judge reply.
             judge_text = _response_content(response)
             verdict = _parse_verdict(judge_text)
             reason_present, wait_target = review_metadata(judge_text)
