@@ -33,6 +33,8 @@ import sqlite3
 import json
 from contextlib import closing
 from unittest.mock import patch
+from types import SimpleNamespace
+from agent.turn_context import _collect_pre_llm_call_context
 from hermes_cli.goals import (
     GoalManager, GoalContract, load_goal, JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE,
 )
@@ -82,14 +84,25 @@ with patch("hermes_cli.goals.judge_goal", side_effect=judge):
         assert decision["verdict"] == "continue"
         saved = load_goal(session)
         assert saved is not None and saved.last_reason == reason
-        context = supervisor.on_turn_start(
-            session_id=session, user_message=decision["continuation_prompt"],
-        )
-        assert context and reason in context["context"], context
-        assert supervisor.on_turn_start(
-            session_id=session, user_message=decision["continuation_prompt"],
-        ) is None
-        assert ("possible stagnation" in context["context"]) == (cycle == 2), context
+        agent = SimpleNamespace(session_id=session, model="fixture", platform="test")
+        def invoke(name, **kwargs):
+            assert name == "pre_llm_call"
+            return [supervisor.on_turn_start(**kwargs)]
+        blocks = []
+        with patch("hermes_cli.lifecycle.invoke_hook", side_effect=invoke):
+            context = _collect_pre_llm_call_context(
+                agent, effective_task_id="fixture", turn_id=f"continuation-{cycle}",
+                original_user_message=decision["continuation_prompt"],
+                messages=[], conversation_history=[], blocks=blocks,
+            )
+            duplicate = _collect_pre_llm_call_context(
+                agent, effective_task_id="fixture", turn_id=f"continuation-{cycle}",
+                original_user_message=decision["continuation_prompt"],
+                messages=[], conversation_history=[], blocks=blocks,
+            )
+        assert context and reason in context, context
+        assert not duplicate and not blocks
+        assert ("possible stagnation" in context) == (cycle == 2), context
 
 with closing(sqlite3.connect(dbpath)) as db:
     counts = db.execute(

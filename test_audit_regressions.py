@@ -602,3 +602,12 @@ class AuditRegressions(unittest.TestCase):
             self.assertEqual(pending.key,(d,"s"))
             self.assertIsInstance(pending.criteria,tuple)
             with self.assertRaises(FrozenInstanceError):pending.report="mutated"
+
+    def test_duplicate_pre_llm_turn_does_not_discard_observed_tools(self):
+        from core import GoalSupervisor
+        with tempfile.TemporaryDirectory() as d:
+            s=GoalSupervisor(lambda:sqlite3.connect(Path(d)/"events.db"),lambda:d)
+            s.on_turn_start(session_id="s",turn_id="same")
+            s.on_tool(session_id="s",turn_id="same",tool_name="terminal",status="ok")
+            s.on_turn_start(session_id="s",turn_id="same")
+            self.assertEqual(s._sessions[(d,"s")]["tool_calls"],1)
