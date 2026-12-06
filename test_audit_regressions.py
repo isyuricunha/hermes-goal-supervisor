@@ -39,3 +39,9 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(metadata(raw),(True,"none"))
         self.assertEqual(_parse_verdict("["*2000+"0"+"]"*2000),"unknown")
         self.assertEqual(metadata("x"*70000),(False,"none"))
+
+    def test_wait_target_does_not_treat_boolean_or_fraction_as_valid(self):
+        from verdict_review import metadata
+        self.assertEqual(metadata('{"verdict":"wait","wait_on_pid":true}'),(False,"none"))
+        self.assertEqual(metadata('{"verdict":"wait","wait_for_seconds":1.9}'),(False,"none"))
+        self.assertEqual(metadata('{"verdict":"wait","wait_on_pid":"42"}'),(False,"pid"))

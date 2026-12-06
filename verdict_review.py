@@ -44,7 +44,10 @@ def metadata(raw):
     ):
         for key in keys:
             try:
-                if int(data.get(key) or 0) > 0:
+                value = data.get(key)
+                if isinstance(value, bool) or isinstance(value, float):
+                    continue
+                if isinstance(value, (int, str)) and int(value) > 0:
                     return present, target
             except (ValueError, TypeError, OverflowError):
                 pass
