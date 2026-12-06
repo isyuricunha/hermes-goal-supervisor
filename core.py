@@ -315,6 +315,11 @@ class GoalSupervisor:
     def _judge_report(messages: Any) -> str:
         return _native_prompt_sections(messages)[1][:4096]
 
+    @staticmethod
+    def _clear_pending_state(state: dict) -> None:
+        state.update(pending_goal="", pending_response="", pending_criteria=[],
+                     pending_report="", pending_scope="", progress_scope="")
+
     def before_auxiliary(self, **kwargs) -> None:
         if kwargs.get("aux_task") != "goal_judge":
             return
@@ -364,6 +369,7 @@ class GoalSupervisor:
                         kwargs.get("retry_count"), kwargs.get("started_at"), now,
                         state["active_turn_id"], state["activity_epoch"],
                     )
+                self._clear_pending_state(state)
 
     def after_auxiliary(self, **kwargs) -> None:
         if kwargs.get("aux_task") != "goal_judge":
@@ -411,8 +417,12 @@ class GoalSupervisor:
                 self._record_attempt(
                     key[1], "provider_error", kwargs.get("provider"), kwargs.get("model")
                 )
+                if pending:
+                    self._clear_pending_state(state)
                 return
             if kwargs.get("streaming") is True:
+                if pending:
+                    self._clear_pending_state(state)
                 return  # Observer received an unconsumed stream, not a final judge reply.
             judge_text = _response_content(response)
             verdict = _parse_verdict(judge_text)

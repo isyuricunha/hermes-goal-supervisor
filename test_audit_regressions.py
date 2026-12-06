@@ -412,3 +412,15 @@ class AuditRegressions(unittest.TestCase):
             with transaction(path) as db:
                 self.assertEqual(db.execute("select verdict,tool_calls from cycles").fetchone(),("continue",1))
                 self.assertEqual(db.execute("select label from receipts").fetchone(),("read_file",))
+
+    def test_request_id_snapshots_do_not_leave_raw_report_in_session_state(self):
+        from core import GoalSupervisor
+        from test_core import judge_input
+        with tempfile.TemporaryDirectory() as d:
+            s=GoalSupervisor(lambda:sqlite3.connect(Path(d)/"events.db"),lambda:d)
+            s.before_auxiliary(aux_task="goal_judge",session_id="s",api_request_id="request",request_messages=judge_input(response="transient report"))
+            state=s._sessions[(d,"s")]
+            self.assertEqual(state["pending_report"],"")
+            s.after_auxiliary(aux_task="goal_judge",api_request_id="request",error="provider failed")
+            self.assertEqual(state["pending_report"],"")
+            self.assertEqual(s._pending,{})
