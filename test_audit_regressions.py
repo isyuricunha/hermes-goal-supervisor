@@ -14,3 +14,11 @@ class AuditRegressions(unittest.TestCase):
         text = feedback_text('"' * 1200)
         self.assertLess(len(text), 1700)
         self.assertTrue(text.endswith("status messages."))
+
+    def test_invalid_todo_status_or_duplicate_identity(self):
+        from progress import todo_snapshot
+        item = {"id":"x","content":"task","status":"completed"}
+        self.assertTrue(todo_snapshot({"todos":[item]}))
+        self.assertEqual(todo_snapshot({"todos":[item,item]}),"")
+        self.assertEqual(todo_snapshot({"todos":[dict(item,status="surprise")]}),"")
+        self.assertEqual(todo_snapshot({"todos":[dict(item,id="")]}),"")

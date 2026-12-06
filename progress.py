@@ -34,6 +34,11 @@ def todo_snapshot(result: Any) -> str:
            not all(isinstance(item.get(k), str) for k in ("id", "content", "status"))
            for item in todos):
         return ""
+    if any(item["status"] not in {"pending", "in_progress", "completed", "cancelled"}
+           or not item["id"] for item in todos):
+        return ""
+    if len({item["id"] for item in todos}) != len(todos):
+        return ""
     try:
         return digest(todos)
     except (TypeError, ValueError, RecursionError):
