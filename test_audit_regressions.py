@@ -71,3 +71,17 @@ class AuditRegressions(unittest.TestCase):
             s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"done"}'}})
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("select sampled from criterion_history").fetchone(),(1,))
+
+    def test_contract_history_scope_distinguishes_new_identical_goal(self):
+        from core import GoalSupervisor,_digest
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d)
+            s=GoalSupervisor(lambda:sqlite3.connect(home/"plugin.db"),lambda:d)
+            entry={"status":"active","goal":"goal","contract":{"verification":"docs/result.md"},"created_at":1}
+            with sqlite3.connect(home/"state.db") as db:
+                db.execute("create table state_meta(key text primary key,value text)")
+                db.execute("insert into state_meta values(?,?)",("goal:s",json.dumps(entry)))
+            old=s._contract_bundle("s",_digest("goal"))[1]
+            entry["created_at"]=2
+            with sqlite3.connect(home/"state.db") as db: db.execute("update state_meta set value=?",(json.dumps(entry),))
+            self.assertNotEqual(old,s._contract_bundle("s",_digest("goal"))[1])

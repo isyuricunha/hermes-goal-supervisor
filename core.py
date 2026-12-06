@@ -286,7 +286,7 @@ class GoalSupervisor:
                 return [], ""
             scope = _digest(json.dumps({
                 "goal": goal, "contract": entry.get("contract"),
-                "subgoals": entry.get("subgoals"),
+                "subgoals": entry.get("subgoals"), "created_at": entry.get("created_at"),
             }, sort_keys=True, ensure_ascii=False, default=str))
             return criteria, scope
         except (sqlite3.Error, OSError, TypeError, ValueError):
@@ -411,7 +411,7 @@ class GoalSupervisor:
             if not contract_quality_flags(contract_fields(entry)):
                 return None
             scope = _digest(json.dumps({"goal": entry.get("goal"), "contract": entry.get("contract"),
-                                       "subgoals": entry.get("subgoals")}, sort_keys=True, ensure_ascii=False))
+                                       "subgoals": entry.get("subgoals"), "created_at": entry.get("created_at")}, sort_keys=True, ensure_ascii=False))
             with self._lock:
                 if self._contract_warned.get(key) == scope:
                     return None
