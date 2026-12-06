@@ -637,7 +637,7 @@ class GoalSupervisor:
                     (session, session)).fetchone()
             if diag and diag[1] and diag[2] == scope and diag[4] == "continue" and _recent_timestamp(diag[3]):
                 parts.append(f"[Goal supervisor: truncated judge evidence] The preceding judge saw a "
-                             f"{diag[0]}-character report prefix, not its full text. Place all decisive "
+                             f"{diag[0]}-character report prefix with a truncation marker. Place all decisive "
                              "checks and criterion coverage first in a compact final report. Do not "
                              "merely paste the same long document again or conceal unmet criteria.")
             if (diag and diag[2] == scope and diag[4] == "continue" and _recent_timestamp(diag[3])
@@ -1151,7 +1151,8 @@ class GoalSupervisor:
                     db, cycle_id=cycle_id, session_id=session, scope_hash=scope_hash,
                     checks=checks or [],
                 )
-                truncated, no_tool_rejections, max_identical, repeated_sets = record_diagnostics(
+                (truncated, no_tool_rejections, max_identical, repeated_sets,
+                 delegate_input_errors, browser_errors) = record_diagnostics(
                     db, cycle_id, progress_scope, state["pending_report"], state["observation"],
                     calls, verdict, bool(previous and _recent_timestamp(previous[5])),
                 )
@@ -1168,8 +1169,8 @@ class GoalSupervisor:
                     todo_replay=replay_repeated >= 2 and todo_repeated == 0,
                     report_truncated=truncated, no_tool_rejections=no_tool_rejections,
                     max_identical=max_identical, repeated_sets=repeated_sets,
-                    delegate_input_errors=state["observation"].tools.delegate_input_errors,
-                    browser_errors=state["observation"].tools.browser_errors,
+                    delegate_input_errors=delegate_input_errors,
+                    browser_errors=browser_errors,
                 )
                 if cycle_id % _PRUNE_EVERY == 0:
                     db.execute("DELETE FROM cycles WHERE id NOT IN "

@@ -116,9 +116,11 @@ def initialize(db):
 
 def record(db, cycle_id, scope, report, observation, calls, verdict, previous_recent):
     visible, truncated = excerpt_info(report)
-    matched = bool(scope and observation.scope == scope
-                   and observation.matches(report, visible, truncated))
-    budget = observation.budget_index if matched else None
+    scoped = bool(scope and observation.scope == scope)
+    if not scoped:
+        observation = TurnObservation()
+    matched = bool(scoped and observation.matches(report, visible, truncated))
+    budget = observation.budget_index if scoped else None
     streak = 0
     prior = db.execute(
         """SELECT d.scope_hash,d.budget_index,d.no_tool_rejections,c.verdict,
@@ -154,7 +156,8 @@ def record(db, cycle_id, scope, report, observation, calls, verdict, previous_re
     if matched:
         db.execute("INSERT INTO cycle_api_usage VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                    (cycle_id,*observation.api.summary()))
-    return truncated, streak, maximum, repeated_sets
+    return (truncated, streak, maximum, repeated_sets,
+            observation.tools.delegate_input_errors, observation.tools.browser_errors)
 
 
 def prune(db):

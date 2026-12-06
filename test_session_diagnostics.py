@@ -238,3 +238,27 @@ class SessionDiagnosticsTests(unittest.TestCase):
             with transaction(fixture.path) as db:
                 self.assertEqual(db.execute("select native_active_batches,completed,no_stop_observed,previous_wait from cycle_delegations order by cycle_id").fetchall(),[(1,0,1,0),(0,1,0,1)])
         finally:fixture.doCleanups()
+
+    def test_budget_is_observed_even_if_final_response_is_unavailable(self):
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            fixture.s.on_turn_start(session_id="s",turn_id="t",user_message=fixture.message())
+            fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],"Report"))
+            fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with transaction(fixture.path) as db:
+                self.assertEqual(db.execute("select budget_index,turn_observed,no_tool_rejections from cycle_diagnostics").fetchone(),(0,0,0))
+        finally:fixture.doCleanups()
+
+    def test_superseded_goal_does_not_inherit_specialized_tool_errors(self):
+        fixture=test_progress.ProgressTests();fixture.setUp()
+        try:
+            fixture.s.on_turn_start(session_id="s",turn_id="old",user_message=fixture.message())
+            for _ in range(3):
+                fixture.s.on_tool(session_id="s",turn_id="old",tool_name="browser_exec",status="error",args={},result='{"error":"old"}')
+            fixture.goal["created_at"]=time.time()+1;fixture.save()
+            fixture.s.before_auxiliary(aux_task="goal_judge",session_id="s",request_messages=judge_input(fixture.goal["goal"],"New goal"))
+            fixture.s.after_auxiliary(aux_task="goal_judge",session_id="s",response={"assistant_message":{"content":'{"verdict":"continue"}'}})
+            with transaction(fixture.path) as db:
+                self.assertEqual(db.execute("select browser_errors,turn_observed from cycle_diagnostics").fetchone(),(0,0))
+                self.assertNotIn("repeated_browser_error",db.execute("select flags_json from verdict_audits").fetchone()[0])
+        finally:fixture.doCleanups()

@@ -72,15 +72,20 @@ def judge(goal, last_response, **kwargs):
     return "continue", reason, False, None, False
 
 with patch("hermes_cli.goals.judge_goal", side_effect=judge):
+    supervisor.on_turn_start(session_id=session,turn_id="initial",
+                             user_message=manager.next_continuation_prompt())
     for cycle in range(3):
+        turn_id = "initial" if cycle == 0 else f"continuation-{cycle-1}"
         for _ in range(5):
             result = todo_tool([], merge=True, store=store)
             assert todo_snapshot(result)
             supervisor.on_tool(
-                session_id=session, tool_name="todo_list", status="ok",
+                session_id=session, turn_id=turn_id, tool_name="todo_list", status="ok",
                 args={"todos": [], "merge": True}, result=result,
             )
-        decision = manager.evaluate_after_turn("Guardrail stopped repeated updates.")
+        final = "Guardrail stopped repeated updates."
+        supervisor.on_turn_end(session_id=session,turn_id=turn_id,assistant_response=final)
+        decision = manager.evaluate_after_turn(final)
         assert decision["verdict"] == "continue"
         saved = load_goal(session)
         assert saved is not None and saved.last_reason == reason
