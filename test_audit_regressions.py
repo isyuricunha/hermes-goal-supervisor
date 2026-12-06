@@ -440,3 +440,9 @@ class AuditRegressions(unittest.TestCase):
                 db.execute("pragma user_version=99")
             with self.assertRaises(sqlite3.DatabaseError):cycle()
             with transaction(path) as db:self.assertEqual(db.execute("pragma user_version").fetchone(),(99,))
+
+    def test_native_state_decoder_rejects_large_and_deep_values(self):
+        from core import _decode_native_state
+        self.assertEqual(_decode_native_state("["*2000+"0"+"]"*2000),{})
+        self.assertEqual(_decode_native_state('{"goal":"'+"x"*1048576+'"}'),{})
+        self.assertEqual(_decode_native_state('{"goal":"safe"}'),{"goal":"safe"})

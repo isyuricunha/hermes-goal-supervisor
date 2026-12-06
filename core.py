@@ -40,6 +40,7 @@ _MAX_TOOL_EVENT_IDS = 256
 _MAX_CYCLES = 5000
 _MAX_ATTEMPTS = 3000
 _MAX_PENDING = 512
+_MAX_NATIVE_STATE_CHARS = 1_048_576
 _PENDING_TTL_SECONDS = 900
 _PRUNE_EVERY = 100
 
@@ -50,6 +51,16 @@ def _digest(text: str) -> str:
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _decode_native_state(raw: Any) -> dict:
+    if not isinstance(raw, str) or len(raw) > _MAX_NATIVE_STATE_CHARS:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _as_dict(value: Any) -> dict:
@@ -252,7 +263,7 @@ class GoalSupervisor:
                 return None  # Cannot establish uniqueness in a truncated candidate set.
             for meta_key, raw in rows:
                 try:
-                    entry = json.loads(raw)
+                    entry = _decode_native_state(raw)
                 except (ValueError, TypeError):
                     continue
                 if not isinstance(entry, dict) or entry.get("status") != "active":
@@ -282,11 +293,11 @@ class GoalSupervisor:
         try:
             path = Path(self._profile_factory()) / "state.db"
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
-                row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                row = db.execute("SELECT CASE WHEN length(value)<=1048576 THEN value END FROM state_meta WHERE key=?",
                                  ("goal:" + session,)).fetchone()
             if not row:
                 return [], ""
-            entry = json.loads(row[0])
+            entry = _decode_native_state(row[0])
             if not isinstance(entry, dict) or entry.get("status") != "active":
                 return [], ""
             goal = entry.get("goal")
@@ -457,10 +468,10 @@ class GoalSupervisor:
         try:
             path = Path(profile) / "state.db"
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
-                row = db.execute("SELECT value FROM state_meta WHERE key=?", ("goal:" + session,)).fetchone()
+                row = db.execute("SELECT CASE WHEN length(value)<=1048576 THEN value END FROM state_meta WHERE key=?", ("goal:" + session,)).fetchone()
             if not row:
                 return None
-            entry = json.loads(row[0])
+            entry = _decode_native_state(row[0])
             if not isinstance(entry, dict) or entry.get("status") != "active":
                 return None
             if not contract_quality_flags(contract_fields(entry)):
@@ -487,9 +498,9 @@ class GoalSupervisor:
         try:
             path = Path(self._profile_factory()) / "state.db"
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
-                row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                row = db.execute("SELECT CASE WHEN length(value)<=1048576 THEN value END FROM state_meta WHERE key=?",
                                  ("goal:" + session,)).fetchone()
-            entry = json.loads(row[0]) if row else None
+            entry = _decode_native_state(row[0]) if row else None
             return entry if isinstance(entry, dict) and entry.get("status") == "active" else {}
         except (sqlite3.Error, OSError, TypeError, ValueError):
             return {}
@@ -596,11 +607,11 @@ class GoalSupervisor:
                 return None
             native_path = Path(profile) / "state.db"
             with closing(sqlite3.connect(native_path.as_uri() + "?mode=ro", uri=True, timeout=0.15)) as db:
-                row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                row = db.execute("SELECT CASE WHEN length(value)<=1048576 THEN value END FROM state_meta WHERE key=?",
                                  ("goal:" + session,)).fetchone()
             if not row:
                 return None
-            entry = json.loads(row[0])
+            entry = _decode_native_state(row[0])
             if not isinstance(entry, dict) or entry.get("status") != "active":
                 return None
             goal = entry.get("goal")
@@ -649,11 +660,11 @@ class GoalSupervisor:
         try:
             path = Path(self._profile_factory()) / "state.db"
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
-                row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                row = db.execute("SELECT CASE WHEN length(value)<=1048576 THEN value END FROM state_meta WHERE key=?",
                                  ("goal:" + session,)).fetchone()
             if not row:
                 return []
-            entry = json.loads(row[0])
+            entry = _decode_native_state(row[0])
             if not isinstance(entry, dict) or entry.get("status") != "active":
                 return []
             goal = entry.get("goal")
