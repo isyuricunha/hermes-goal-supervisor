@@ -19,14 +19,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 try:
-    from .contract_evidence import contract_fields, evaluate, tool_reference_hashes
+    from .contract_evidence import contract_fields, evaluate, tool_reference_observation
     from .progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from .judge_payload import parse_object
     from .contract_quality import contract_quality_flags
     from .history import initialize as init_history, record as record_history, prune as prune_history
     from .verdict_review import initialize as init_review, audit as record_review, prune as prune_review, metadata as review_metadata
 except ImportError:  # Standalone offline tests import core.py directly.
-    from contract_evidence import contract_fields, evaluate, tool_reference_hashes
+    from contract_evidence import contract_fields, evaluate, tool_reference_observation
     from progress import todo_snapshot, scope_hash as progress_scope_hash, continuation_matches, feedback_text
     from judge_payload import parse_object
     from contract_quality import contract_quality_flags
@@ -255,9 +255,10 @@ class GoalSupervisor:
                 fingerprint = _digest(f"{len(result)}:{sample}") if isinstance(result, str) else ""
                 safe_name = name[:80] if isinstance(name, str) and name.isidentifier() else "tool"
                 state["receipts"].append((safe_name, outcome, fingerprint))
-                arg_refs, output_refs = tool_reference_hashes(kwargs.get("args"), result)
+                arg_refs, output_refs, sampled = tool_reference_observation(kwargs.get("args"), result)
                 state["references"].append({
-                    "arg_refs": arg_refs, "output_refs": output_refs, "outcome": outcome
+                    "arg_refs": arg_refs, "output_refs": output_refs, "outcome": outcome,
+                    "sampled": sampled,
                 })
 
     def _resolve_goal_session(self, messages: Any) -> tuple[str, str] | None:

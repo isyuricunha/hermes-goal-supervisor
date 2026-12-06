@@ -535,3 +535,13 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(_message_text({"content":"x"*262145}),"")
         self.assertEqual(_message_text({"content":[{"text":"x"*200000},{"text":"y"*100000}]}),"")
         self.assertEqual(_request_fingerprints([{"role":"user","content":"x"*262145}]),("",""))
+
+    def test_reference_sampling_marks_truncation_and_avoids_partial_tail(self):
+        from contract_evidence import tool_reference_observation,anchors,evaluate
+        path="docs/result.md"
+        args,outputs,partial=tool_reference_observation(None,"x "*16377+path+".longer")
+        self.assertTrue(partial)
+        self.assertFalse(outputs & anchors(path))
+        checks=evaluate([("verification",0,path)],path,[{"arg_refs":args,"output_refs":outputs,"outcome":"ok","sampled":partial}])
+        self.assertTrue(checks[0]["_sampled"])
+        self.assertEqual(checks[0]["correlated_hits"],0)
