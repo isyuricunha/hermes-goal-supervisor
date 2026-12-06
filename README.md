@@ -49,6 +49,7 @@ The report is local and read-only:
 python3 ~/.hermes/plugins/goal-supervisor/report.py
 python3 ~/.hermes/plugins/goal-supervisor/report.py --history
 python3 ~/.hermes/plugins/goal-supervisor/report.py --receipts
+python3 ~/.hermes/plugins/goal-supervisor/report.py --session SESSION_ID --limit 20
 ```
 
 For a non-default profile, pass that profile's plugin database path as the
@@ -89,12 +90,12 @@ declared fulfilled solely by positive reference matching.
   judge cycles. Agent reports and tool results can match the same reference in
   **different cycles**, with no extra LLM calls or replayed prompts.
 - History is scoped to the Hermes session **and** a SHA-256 digest of the
-  **full original goal, entire contract, and added subgoals**. Changing any
-  of these starts a new scope; changing only the first 2,000 characters is
-  not required. No evidence is inherited between distinct goals or sessions.
+  **full original goal, entire contract, added subgoals and native goal creation time**.
+  Recreating an identical goal starts a new scope. Older stored scope hashes
+  remain readable; the new scope deliberately does not inherit prior proof.
 - Each criterion carries observed/report/tool-output reference counts,
   historical matches, last observed successful tool-output cycle, and
-  freshness (`recent`, `older` after five cycles, or `unobserved`).
+  freshness (`recent`, `older` after five cycles in the same goal scope, or `unobserved`).
 - An error on a previously observed reference is labeled **possible regression
   requiring review**; it does **not** prove the result was invalidated.
 - History is bounded to 256 reference events per cycle and 20,000 persisted
@@ -119,7 +120,8 @@ wait session ID, goal text, or tool content.
   not proof that the task is truly impossible.
 - `wait`: flag absence of a valid process/session/time target. A valid
   target is not proof the background work is progressing.
-- `continue`: flag only the existing strict repeated-idle heuristic.
+- `continue`: flag repeated idle, TODO-only stagnation, or mixed TODO replay
+  separately. Mixed activity does not establish that the other tools were idle.
 - Unknown/unparseable results remain inconclusive; no invented verdict.
 - Labels: `normal` = no anomaly observed, `limited` = insufficient
   structural/semantic evidence, `review` = a specific observational reason
@@ -131,7 +133,9 @@ wait session ID, goal text, or tool content.
 
 - Only recognized tool outcomes (`ok`, `success`, `error`, `failed`,
   `failure`, `timeout`, `timed_out`) count as known. Unexpected status
-  values are **unknown**, never silently classified as failures.
+  values are **unknown**, never silently classified as failures. Native
+  `blocked` and `cancelled` are distinct non-success receipt outcomes and
+  remain part of the legacy unknown summary.
 - A duplicated auxiliary request ID across sessions is treated as
   **ambiguous**, not attributed to whichever session was observed last.
   Mismatched explicit session IDs and pending requests are also skipped.
@@ -181,9 +185,10 @@ needed. Native state is read-only.
   hook reads the active goal's fresh `last_reason` and `last_verdict` from
   native state. It supplies a bounded (1,200-character reason) quoted
   assessment and corrective guidance once per observed rejection in memory.
-  Ordinary chat, child sessions, paused goals, stale reasons and explicit
-  quality-gate failures are excluded. Already included native feedback is
-  not duplicated.
+  Ordinary chat, child sessions, paused goals, stale reasons, operational
+  judge failures and explicit quality-gate failures are excluded from reason
+  relay. Already included native feedback is not duplicated. A separate
+  confirmed idle advisory can accompany the reason.
 - The judge's text is untrusted model output, not authorization or verified
   evidence. No new raw reason is persisted by the plugin; normal Hermes
   context/history policies still apply. The native state and decisions remain
@@ -213,6 +218,16 @@ and [upstream continuation-feedback issue](https://github.com/NousResearch/herme
   override goal state.
 - Network/provider-attempt failures are separate from final judge verdicts.
 - Everything is profile/session scoped with bounded SQLite retention.
+  Native main-turn and tool-call IDs (when supplied) prevent stale or
+  duplicate observations. Physical auxiliary attempts are matched by
+  profile, logical request ID, retry count and start time when available;
+  unmatched, expired or superseded snapshots are skipped conservatively.
+- Artifact fingerprints preserve case-sensitive spelling. Tool inputs are
+  sampled with bounded traversal. Existing legacy hashes remain historical
+  observations; absence of correlation is not evidence of failure.
+- The plugin-owned SQLite schema initializes from the persisted schema
+  version. Native Hermes state is read-only; unknown future schemas are
+  not downgraded.
 - Native judge prompts containing multiple goal paragraphs and the standard
   2,000-character truncation are parsed using exact section headings, never
   the first blank line. The agent report is extracted independently.
