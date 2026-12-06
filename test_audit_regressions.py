@@ -473,3 +473,18 @@ class AuditRegressions(unittest.TestCase):
                 self.assertEqual(assessment,"review")
                 self.assertIn("repeated_todo_replay",json.loads(flags))
         finally:fixture.doCleanups()
+
+    def test_report_session_filter_and_limit(self):
+        from core import GoalSupervisor
+        from report import main
+        from contextlib import redirect_stdout,redirect_stderr
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"events.db";s=GoalSupervisor(lambda:sqlite3.connect(path),lambda:d)
+            for session in ("a","b","a"):
+                s.after_auxiliary(aux_task="goal_judge",session_id=session,response={"assistant_message":{"content":'{"verdict":"done"}'}})
+            out=StringIO()
+            with redirect_stdout(out):self.assertEqual(main([str(path),"--session","a","--limit","2"]),0)
+            self.assertEqual(out.getvalue().count("session=a "),2)
+            self.assertNotIn("session=b ",out.getvalue())
+            with redirect_stderr(StringIO()),self.assertRaises(SystemExit):main([str(path),"--limit","101"])

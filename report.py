@@ -10,15 +10,32 @@ from pathlib import Path
 from contextlib import closing
 import sqlite3
 import sys
+import argparse
 
 
 def _has_table(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
-def main() -> int:
-    args = [x for x in sys.argv[1:] if x not in ("--receipts", "--history")]
-    path = (Path(args[0]).expanduser() if args else
+def _limit(value):
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("limit must be an integer")
+    if not 1 <= count <= 100:
+        raise argparse.ArgumentTypeError("limit must be between 1 and 100")
+    return count
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("path", nargs="?", type=Path)
+    parser.add_argument("--receipts", action="store_true")
+    parser.add_argument("--history", action="store_true")
+    parser.add_argument("--session", help="Exact native session ID")
+    parser.add_argument("--limit", type=_limit, default=12)
+    options = parser.parse_args(argv)
+    path = (options.path.expanduser() if options.path else
             Path.home() / ".hermes" / "plugin-data" / "goal-supervisor" / "data.db")
     if not path.is_file():
         print("No judge observations yet (database not created).")
@@ -47,8 +64,10 @@ def main() -> int:
                else "NULL,NULL,NULL,NULL,NULL,NULL,NULL ")
             + "FROM cycles c "
             + ("LEFT JOIN evidence e ON e.cycle_id=c.id " if evidence_available else "")
-            + "WHERE c.id IN (SELECT MAX(id) FROM cycles GROUP BY session_id) "
-            "ORDER BY c.id DESC LIMIT 12"
+            + ("WHERE c.session_id=? " if options.session else
+               "WHERE c.id IN (SELECT MAX(id) FROM cycles GROUP BY session_id) ")
+            + "ORDER BY c.id DESC LIMIT ?",
+            (options.session, options.limit) if options.session else (options.limit,),
         ).fetchall()
         for row in rows:
             (cycle_id, session, when, verdict, tools, failed, idle, stall,
@@ -178,7 +197,7 @@ def main() -> int:
                         print(f"    reason_present={bool(reason)} wait_target={wait}")
                 else:
                     print("  Judge audit: legacy cycle (not recorded by v0.6)")
-            if "--history" in sys.argv[1:] and history_rows:
+            if options.history and history_rows:
                 latest_verification = next(
                     (x for x in history_rows if x[0] == "verification"), None
                 )
@@ -199,7 +218,7 @@ def main() -> int:
                               f"cross_cycle_matches={corr} "
                               f"last_tool_ok={last_ok or 'none'} "
                               f"review_after_error={bool(review)}")
-            if "--receipts" in sys.argv[1:] and receipt_available:
+            if options.receipts and receipt_available:
                 for source, label, outcome, fingerprint in db.execute(
                     "SELECT source,label,outcome,fingerprint FROM receipts "
                     "WHERE cycle_id=? LIMIT 64", (cycle_id,)
