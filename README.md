@@ -269,6 +269,9 @@ from the existing Hermes environment:
 
 ```bash
 HERMES_NATIVE_SOURCE=/path/to/hermes-agent python -B -m unittest test_native_integration -v
+
+# Store-managed Hermes 1.0 installation (native dependency launcher)
+HERMES_NATIVE_SOURCE=/path/to/hermes-agent hermes --run-module unittest discover -s /path/to/plugin -p test_native_integration.py -v
 ```
  GitHub Actions tests Python 3.10 through 3.14.
 Releases use Conventional Commits and Python Semantic Release, with the

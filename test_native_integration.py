@@ -19,9 +19,20 @@ class NativeIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="goal-supervisor-native-") as profile:
             env = dict(os.environ, HERMES_HOME=profile, PYTHONDONTWRITEBYTECODE="1",
                        PYTHONPATH=os.pathsep.join((str(root), str(source))))
+            # Hermes 1.0 uses a store-managed Python with bootstrap-selected
+            # dependencies. A bare sys.executable child loses that environment.
+            sys.path.insert(0, str(source))
+            try:
+                from hermes_cli._launchers import runtime_command
+            except ImportError:
+                command = [sys.executable, "-B", "-c", NATIVE_PROBE]
+            else:
+                code = f"import sys; sys.path.insert(0, {str(root)!r})\n" + NATIVE_PROBE
+                command = runtime_command(source, code=code, home=profile)
+            finally:
+                sys.path.remove(str(source))
             result = subprocess.run(
-                [sys.executable, "-B", "-c", NATIVE_PROBE],
-                cwd=root, env=env, text=True, capture_output=True, timeout=60,
+                command, cwd=root, env=env, text=True, capture_output=True, timeout=120,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
