@@ -9,6 +9,16 @@ Privacy-conscious native Hermes goal evidence and verdict supervision.
 A standalone extension for [Hermes Agent](https://hermes-agent.nousresearch.com/).
 No core patches, new model calls, or verdict overrides.
 
+## Purpose and use cases
+
+Make long-running goals easier to diagnose through correlated evidence and advisory signals. Observe the native judge and tool activity without introducing a second judge, model calls, or verdict overrides.
+
+Typical use cases:
+
+- Investigate a goal that repeatedly reports progress without new evidence.
+- Inspect native judge feedback when an objective fails to converge.
+- Identify weak acceptance criteria or repeated failures in multi-turn engineering work.
+
 ## Installation
 
 Requires Python 3.10+ and a Hermes release exposing the declared native hooks.
