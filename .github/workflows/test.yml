@@ -25,32 +25,47 @@ jobs:
       - run: python -B -m unittest discover -p 'test*.py' -v
 
   release:
-    if: github.repository == 'isyuricunha/hermes-goal-supervisor' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.repository == 'isyuricunha/hermes-goal-supervisor' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     concurrency:
       group: semantic-release-main
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version: "3.12"
-      - run: python -m pip install python-semantic-release==10.7.0
-      - name: Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: semantic-release version --skip-build
-      - name: Publish initial tagged release if needed
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          node-version: '26.15.0'
+          cache: npm
+          cache-dependency-path: release/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: release
+      - name: Verify release toolchain
+        working-directory: release
         run: |
-          tag="$(python -c 'import tomllib; print("v" + tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
-          git show-ref --verify --quiet "refs/tags/$tag"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --verify-tag --title "$tag" --generate-notes
+          node --version
+          npm --version
+          npm ls --depth=0
+      - run: npm audit --audit-level=low
+        working-directory: release
+      - name: Check release metadata
+        run: node --test release/manifest.test.mjs
+      - name: Release the tested main commit
+        run: |
+          git fetch origin main --tags
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+            node release/release.mjs
+          else
+            echo "A newer commit is on main. Skipping this release."
           fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify published release consistency
+        run: node --input-type=module -e "import { verifyPublished } from './release/manifest.mjs'; verifyPublished()"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

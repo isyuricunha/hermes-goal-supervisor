@@ -284,7 +284,7 @@ HERMES_NATIVE_SOURCE=/path/to/hermes-agent python -B -m unittest test_native_int
 HERMES_NATIVE_SOURCE=/path/to/hermes-agent hermes --run-module unittest discover -s /path/to/plugin -p test_native_integration.py -v
 ```
  GitHub Actions tests Python 3.10 through 3.14.
-Releases use Conventional Commits and Python Semantic Release, with the
+Releases use Conventional Commits and Semantic Release (`@semantic-release/core`), with the
 plugin manifest and project version kept in sync.
 
 ## Security and license
@@ -327,3 +327,11 @@ The report exposes these observations with explicit coverage limitations.
 The supervisor still does not alter the goal contract, rewrite the native
 judge request, force completion, execute extra model calls, or access project
 files. See the [native observer hook contract](https://hermes-agent.nousresearch.com/docs/developer-guide/observer-hooks).
+
+## Release automation
+
+After the test jobs pass on `main`, the workflow runs `@semantic-release/core` with locked dependencies under `release/`. Conventional Commits determine the next stable version. A release updates the version stamps and changelog, then verifies the Git tag and GitHub release. CI and documentation changes alone do not require a version bump.
+
+Run `node --test release/manifest.test.mjs` from the checkout root with Node.js 26 to check version handling without publishing. After a release, fast-forward a clean development checkout with `git pull --ff-only`. Update the installed plugin separately with `hermes plugins update goal-supervisor`.
+
+If publication stops after a version commit, compare the tested commit, changelog, tag, Git notes and GitHub release before retrying. Restore only missing artifacts from the verified release commit. Never move a published tag.
