@@ -82,7 +82,7 @@ def judge(goal, last_response, **kwargs):
     )
     return "continue", reason, False, None, False
 
-with patch("hermes_cli.goals.judge_goal", side_effect=judge):
+with patch(GoalManager.__module__ + ".judge_goal", side_effect=judge):
     supervisor.on_turn_start(session_id=session,turn_id="initial",
                              user_message=manager.next_continuation_prompt())
     for cycle in range(3):
@@ -142,7 +142,7 @@ def provider_boundary(call_llm, system_prompt, user_prompt, timeout):
     supervisor.after_auxiliary(aux_task="goal_judge",api_request_id="native-window",
         response={"assistant_message":{"content":raw}})
     return raw
-with patch("hermes_cli.goals._call_goal_judge_llm",side_effect=provider_boundary):
+with patch(GoalManager.__module__ + "._call_goal_judge_llm",side_effect=provider_boundary):
     for i in range(3):
         turn = f"window-{i}"
         prompt = manager.next_continuation_prompt()
